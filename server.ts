@@ -8,48 +8,45 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { initializeApp, getApps, getApp } from 'firebase-admin/app';
-import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
+import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
-import firebaseConfig from './firebase-applet-config.json';
-import { contactSubmissionSchema } from './src/shared/validation.ts';
+import {
+  contactSubmissionSchema,
+  profileSchema,
+  websiteSettingsSchema,
+  experienceSchema,
+  projectSchema,
+  certificationSchema,
+  skillSchema,
+  communityActivitySchema,
+  blogCategorySchema,
+  blogPostSchema,
+} from './src/shared/validation.ts';
+import {
+  AdminAuthManager,
+  setSessionCookie,
+  clearSessionCookie,
+  isSameOriginRequest,
+  type SessionRequest,
+} from './server/auth.ts';
+import { PortfolioStore, type ManagedCollectionName } from './server/store.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
+const DATA_DIR = path.resolve(__dirname, process.env.DATA_DIR || '.data');
 const UPLOAD_DIR = path.resolve(__dirname, process.env.UPLOAD_DIR || 'uploads');
 const MAX_UPLOAD_MB = Math.min(Math.max(Number(process.env.MAX_UPLOAD_MB || 5), 1), 10);
 const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
-const PRIMARY_ADMIN_EMAIL = (process.env.PRIMARY_ADMIN_EMAIL || 'sahil265064@gmail.com')
-  .trim()
-  .toLowerCase();
-
-function normalizeEmail(email: string | undefined | null): string {
-  return (email || '').trim().toLowerCase();
-}
-
-function isPrimaryOwnerToken(decoded: DecodedIdToken): boolean {
-  return Boolean(decoded.email_verified) && normalizeEmail(decoded.email) === PRIMARY_ADMIN_EMAIL;
-}
 
 if (!fs.existsSync(UPLOAD_DIR)) {
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 }
 
-// Initialize Firebase Admin for cryptographic ID token verification (requires zero IAM)
-const adminApp =
-  getApps().length > 0
-    ? getApp()
-    : initializeApp({
-        projectId: firebaseConfig.projectId,
-      });
-const adminAuth = getAuth(adminApp);
-
-interface AuthRequest extends Request {
-  authUser?: DecodedIdToken;
-}
+const authManager = new AdminAuthManager(DATA_DIR);
+const store = new PortfolioStore(DATA_DIR);
 
 const ALLOWED_MIME_EXTENSIONS = new Map<string, string[]>([
   ['image/jpeg', ['.jpg', '.jpeg']],
@@ -58,6 +55,81 @@ const ALLOWED_MIME_EXTENSIONS = new Map<string, string[]>([
   ['image/gif', ['.gif']],
   ['application/pdf', ['.pdf']],
 ]);
+
+const READABLE_COLLECTIONS = new Set<ManagedCollectionName>([
+  'experiences',
+  'projects',
+  'certifications',
+  'skills',
+  'communityActivities',
+  'blogCategories',
+  'blogPosts',
+  'contactMessages',
+  'mediaFiles',
+  'notifications',
+  'auditLogs',
+]);
+
+const CONTENT_SCHEMA_MAP: Record<string, z.ZodTypeAny> = {
+  experiences: experienceSchema,
+  projects: projectSchema,
+  certifications: certificationSchema,
+  skills: skillSchema,
+  communityActivities: communityActivitySchema,
+  blogCategories: blogCategorySchema,
+  blogPosts: blogPostSchema,
+};
+
+const loginPasswordSchema = z.object({
+  password: z.string().min(1, 'Please enter your admin password.').max(200),
+});
+
+const setupPasswordSchema = z.object({
+  password: z
+    .string()
+    .min(8, 'Admin password must be at least 8 characters long.')
+    .max(128, 'Admin password cannot exceed 128 characters.'),
+});
+
+const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Enter your current password.').max(200),
+  newPassword: z
+    .string()
+    .min(8, 'New password must be at least 8 characters long.')
+    .max(128, 'New password cannot exceed 128 characters.'),
+});
+
+const contactUpdateSchema = z.object({
+  status: z.enum(['new', 'read', 'replied', 'archived']),
+  adminNote: z.string().max(1000).optional().default(''),
+});
+
+const notificationUpdateSchema = z.object({
+  isRead: z.boolean(),
+});
+
+const externalMediaSchema = z.object({
+  originalName: z.string().trim().min(1).max(200),
+  url: z
+    .string()
+    .trim()
+    .max(600)
+    .refine(
+      (val) => {
+        if (val.startsWith('/')) return !val.startsWith('//');
+        try {
+          const parsed = new URL(val);
+          return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+        } catch {
+          return false;
+        }
+      },
+      { message: 'URL must start with https://, http://, or /' },
+    ),
+  mimeType: z.string().trim().min(1).max(120),
+  category: z.enum(['profile', 'project', 'certificate', 'blog', 'general']).default('general'),
+  altText: z.string().trim().max(240).optional().default(''),
+});
 
 function hasValidMagicBytes(buffer: Buffer, mimeType: string): boolean {
   if (buffer.length < 4) return false;
@@ -107,57 +179,6 @@ function getAllowedOrigins(): Set<string> {
   return origins;
 }
 
-async function requireVerifiedUser(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Authentication required.', code: 'TOKEN_MISSING' });
-    return;
-  }
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) {
-    res.status(401).json({ error: 'Authentication token is missing.', code: 'TOKEN_MISSING' });
-    return;
-  }
-  try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    if (!decoded.email_verified) {
-      res.status(403).json({
-        error: 'Please verify your email address before signing in to the admin dashboard.',
-        code: 'EMAIL_UNVERIFIED',
-      });
-      return;
-    }
-    req.authUser = decoded;
-    next();
-  } catch (err) {
-    const code =
-      typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
-    console.warn('Firebase token verification failed:', code || 'unknown');
-    if (code === 'auth/id-token-expired') {
-      res.status(401).json({
-        error: 'Your session has expired. Please sign in again.',
-        code: 'TOKEN_EXPIRED',
-      });
-      return;
-    }
-    res.status(401).json({
-      error: 'Unable to verify your authentication session. Please sign in again.',
-      code: 'TOKEN_INVALID',
-    });
-  }
-}
-
-function requirePrimaryAdmin(req: AuthRequest, res: Response, next: NextFunction): void {
-  if (!req.authUser || !isPrimaryOwnerToken(req.authUser)) {
-    res.status(403).json({
-      error: 'Super Admin privileges are required for this action.',
-      code: 'FORBIDDEN',
-    });
-    return;
-  }
-  next();
-}
-
 function safeResolveUpload(filename: string): string | null {
   if (!/^[a-f0-9-]{36}\.(jpg|jpeg|png|webp|gif|pdf)$/.test(filename)) {
     return null;
@@ -167,6 +188,10 @@ function safeResolveUpload(filename: string): string | null {
     return null;
   }
   return resolved;
+}
+
+function isSafeRecordId(id: string): boolean {
+  return /^[a-zA-Z0-9_-]{1,128}$/.test(id);
 }
 
 const upload = multer({
@@ -181,7 +206,7 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Security headers compatible with Google Sign-In popups and preview iframes
+  // Security headers compatible with preview iframes
   app.use(
     helmet({
       contentSecurityPolicy: false,
@@ -192,7 +217,7 @@ async function startServer() {
     }),
   );
 
-  // Explicit CORS configuration allowing same-host, preview domains, and configured origins
+  // Explicit CORS configuration with credentials enabled (never wildcard)
   const allowedOrigins = getAllowedOrigins();
   app.use(
     cors((req, callback) => {
@@ -200,43 +225,59 @@ async function startServer() {
       if (!origin) {
         return callback(null, { origin: false });
       }
-      const host = req.headers['x-forwarded-host'] || req.headers.host || '';
-      const hostStr = Array.isArray(host) ? host[0] : host;
-      let originHost = '';
-      try {
-        originHost = new URL(origin).host;
-      } catch {
-        return callback(new Error('Origin not allowed by CORS'));
-      }
-
-      const isAllowed =
-        originHost === hostStr ||
-        allowedOrigins.has(origin) ||
-        origin.endsWith('.run.app') ||
-        origin.endsWith('.aistudio.google.com') ||
-        origin.endsWith('.googleusercontent.com');
-
-      if (isAllowed) {
+      if (isSameOriginRequest(req, allowedOrigins)) {
         return callback(null, {
           origin: true,
-          credentials: false,
-          methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
-          allowedHeaders: ['Content-Type', 'Authorization'],
+          credentials: true,
+          methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+          allowedHeaders: ['Content-Type', 'X-CSRF-Token', 'X-Requested-With'],
         });
       }
       return callback(new Error('Origin not allowed by CORS'));
     }),
   );
 
-  app.use(express.json({ limit: '100kb' }));
+  // Block direct static access to private server folders/dotfiles
+  app.use((req, res, next) => {
+    const reqPath = req.path.toLowerCase();
+    if (reqPath.startsWith('/.data') || reqPath.startsWith('/.env') || reqPath.startsWith('/server')) {
+      res.status(404).end();
+      return;
+    }
+    next();
+  });
+
+  app.use(express.json({ limit: '200kb' }));
+
+  const csrfGuard = authManager.requireCsrf(allowedOrigins);
+  const preAuthCsrfGuard = (req: Request, res: Response, next: NextFunction): void => {
+    if (!isSameOriginRequest(req, allowedOrigins)) {
+      res.status(403).json({ error: 'Cross-origin request rejected.', code: 'CSRF_ORIGIN_MISMATCH' });
+      return;
+    }
+    const requestedWith = String(req.headers['x-requested-with'] || '');
+    if (requestedWith !== 'XMLHttpRequest') {
+      res.status(403).json({ error: 'Invalid request header.', code: 'CSRF_HEADER_MISSING' });
+      return;
+    }
+    next();
+  };
 
   // Rate limiters
   const apiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 300,
+    max: 400,
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Too many requests. Please try again later.' },
+  });
+
+  const authLoginLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 25,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many login attempts. Please wait a few minutes and try again.' },
   });
 
   const contactLimiter = rateLimit({
@@ -262,36 +303,216 @@ async function startServer() {
     res.json({ ok: true, timestamp: new Date().toISOString() });
   });
 
-  // Server-side Firebase ID token verification and RBAC role resolution
-  app.post('/api/auth/verify', requireVerifiedUser, (req: AuthRequest, res) => {
-    const user = req.authUser!;
-    const email = normalizeEmail(user.email);
-    const isPrimaryOwner = isPrimaryOwnerToken(user);
+  // --- Password-Only Admin Authentication Routes ---
+
+  // Check current HTTP-only session cookie & whether initial setup is needed
+  app.get('/api/admin/auth/session', (req, res) => {
+    const session = authManager.getSessionFromRequest(req);
+    const credentialSource = authManager.getCredentialSource();
+    const envHashInvalid = authManager.isEnvHashInvalid();
+    if (!session) {
+      res.json({
+        authenticated: false,
+        setupRequired: credentialSource === 'none',
+        envConfigured: credentialSource === 'env',
+        envHashInvalid,
+        credentialSource,
+      });
+      return;
+    }
 
     res.json({
-      verified: true,
-      uid: user.uid,
-      email,
-      displayName: typeof user.name === 'string' && user.name.trim() ? user.name.trim() : 'Aryal Sahil',
-      isPrimaryOwner,
-      role: isPrimaryOwner ? 'super_admin' : null,
-      isAuthorized: isPrimaryOwner,
+      authenticated: true,
+      setupRequired: false,
+      envConfigured: credentialSource === 'env',
+      envHashInvalid,
+      credentialSource,
+      role: session.role,
+      csrfToken: session.csrfToken,
+      expiresAt: session.expiresAt,
+      adminLabel: 'Administrator',
     });
   });
+
+  // One-time first-run password setup (only available when ADMIN_PASSWORD_HASH is unset and no hash is saved yet)
+  app.post('/api/admin/auth/setup', authLoginLimiter, preAuthCsrfGuard, async (req, res) => {
+    if (!authManager.isSetupRequired()) {
+      res.status(409).json({
+        error: 'An admin password has already been configured.',
+        code: 'ALREADY_CONFIGURED',
+      });
+      return;
+    }
+    const parsed = setupPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid password.',
+      });
+      return;
+    }
+    try {
+      await authManager.setupInitialPassword(parsed.data.password);
+      const { rawToken, session, ttlMs } = authManager.createSession('setup');
+      setSessionCookie(res, rawToken, ttlMs);
+      store.addAuditLog('SETUP_PASSWORD', 'auth', 'primary-admin', 'Configured initial admin password');
+      res.status(201).json({
+        authenticated: true,
+        role: session.role,
+        csrfToken: session.csrfToken,
+        expiresAt: session.expiresAt,
+        credentialSource: 'setup',
+        envConfigured: false,
+        adminLabel: 'Administrator',
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'ADMIN_ALREADY_CONFIGURED') {
+        res.status(409).json({ error: 'An admin password has already been configured.' });
+        return;
+      }
+      console.error('Admin setup error:', err);
+      res.status(500).json({ error: 'Could not configure admin password.' });
+    }
+  });
+
+  // Password-only login (rate limited + IP lockout after 5 consecutive failures)
+  app.post('/api/admin/auth/login', authLoginLimiter, preAuthCsrfGuard, async (req, res) => {
+    const ipKey = req.ip || req.socket.remoteAddress || 'unknown';
+    const lockout = authManager.getLockoutStatus(ipKey);
+    if (lockout.locked) {
+      const minutes = Math.max(1, Math.ceil(lockout.retryAfterSeconds / 60));
+      res.setHeader('Retry-After', String(lockout.retryAfterSeconds));
+      res.status(429).json({
+        error: `Too many failed login attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+        code: 'LOCKED_OUT',
+        retryAfterSeconds: lockout.retryAfterSeconds,
+      });
+      return;
+    }
+
+    if (authManager.isSetupRequired()) {
+      res.status(409).json({
+        error: 'Initial admin password has not been set yet.',
+        code: 'SETUP_REQUIRED',
+      });
+      return;
+    }
+
+    if (authManager.isEnvHashInvalid()) {
+      console.warn('ADMIN_PASSWORD_HASH is set but is not a valid bcrypt or scrypt hash.');
+      res.status(500).json({
+        error:
+          'The ADMIN_PASSWORD_HASH server secret is not a valid bcrypt or scrypt hash. Update it in Settings → Secrets with a valid hash (or remove it to use your saved password).',
+        code: 'ENV_HASH_INVALID',
+      });
+      return;
+    }
+
+    const parsed = loginPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Please enter your admin password.',
+      });
+      return;
+    }
+
+    try {
+      const result = await authManager.verifyPassword(parsed.data.password);
+      if (!result.valid || result.source === 'none') {
+        const updated = authManager.recordFailedAttempt(ipKey);
+        if (updated.locked) {
+          res.setHeader('Retry-After', String(updated.retryAfterSeconds));
+          res.status(429).json({
+            error: 'Too many failed login attempts. Login is temporarily locked for 15 minutes.',
+            code: 'LOCKED_OUT',
+            retryAfterSeconds: updated.retryAfterSeconds,
+          });
+          return;
+        }
+        res.status(401).json({
+          error: 'Invalid password. Please try again.',
+          code: 'INVALID_PASSWORD',
+          remainingAttempts: updated.remainingAttempts,
+        });
+        return;
+      }
+
+      authManager.clearFailedAttempts(ipKey);
+      const { rawToken, session, ttlMs } = authManager.createSession(result.source);
+      setSessionCookie(res, rawToken, ttlMs);
+      store.addAuditLog('SIGN_IN', 'auth', 'primary-admin', 'Signed in via password authentication');
+
+      res.json({
+        authenticated: true,
+        role: session.role,
+        csrfToken: session.csrfToken,
+        expiresAt: session.expiresAt,
+        credentialSource: result.source,
+        envConfigured: result.source === 'env',
+        adminLabel: 'Administrator',
+      });
+    } catch (err) {
+      console.error('Login verification error:', err);
+      res.status(500).json({ error: 'Unable to complete sign-in right now.' });
+    }
+  });
+
+  // Logout (invalidates server-side session and clears HTTP-only cookie)
+  app.post('/api/admin/auth/logout', authManager.requireAdminSession, csrfGuard, (req: SessionRequest, res) => {
+    authManager.destroySession(req);
+    clearSessionCookie(res);
+    store.addAuditLog('SIGN_OUT', 'auth', 'primary-admin', 'Signed out of admin dashboard');
+    res.json({ ok: true });
+  });
+
+  // Change password (only when not overridden by ADMIN_PASSWORD_HASH env variable)
+  app.post(
+    '/api/admin/auth/change-password',
+    authManager.requireAdminSession,
+    csrfGuard,
+    async (req: SessionRequest, res) => {
+      if (authManager.getEnvPasswordHash()) {
+        res.status(400).json({
+          error:
+            'The admin password is managed via the ADMIN_PASSWORD_HASH server secret. Update that secret to change it.',
+          code: 'MANAGED_BY_ENV',
+        });
+        return;
+      }
+      const parsed = changePasswordSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid password input.' });
+        return;
+      }
+      const currentCheck = await authManager.verifyPassword(parsed.data.currentPassword);
+      if (!currentCheck.valid) {
+        res.status(401).json({ error: 'Current password is incorrect.' });
+        return;
+      }
+      await authManager.updatePassword(parsed.data.newPassword);
+      authManager.destroyAllSessionsExcept(req.adminSession?.idHash);
+      store.addAuditLog('CHANGE_PASSWORD', 'auth', 'primary-admin', 'Updated admin password');
+      res.json({ ok: true, message: 'Password updated. Other active sessions were signed out.' });
+    },
+  );
 
   // Protected admin verification check endpoint
-  app.get('/api/admin/status', requireVerifiedUser, requirePrimaryAdmin, (req: AuthRequest, res) => {
-    const user = req.authUser!;
+  app.get('/api/admin/status', authManager.requireAdminSession, (req: SessionRequest, res) => {
+    const session = req.adminSession!;
     res.json({
       ok: true,
-      uid: user.uid,
-      email: normalizeEmail(user.email),
-      role: 'super_admin',
+      role: session.role,
+      expiresAt: session.expiresAt,
+      credentialSource: session.credentialSource,
     });
   });
 
-  // Contact form server-side validation, spam honeypot, timing check, and rate limiting
-  app.post('/api/contact/preflight', contactLimiter, (req, res) => {
+  // --- Public Portfolio & Contact Routes ---
+
+  app.get('/api/portfolio', (_req, res) => {
+    res.json(store.getPublicPortfolio());
+  });
+
+  app.post('/api/contact', contactLimiter, (req, res) => {
     const parsed = contactSubmissionSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -301,42 +522,218 @@ async function startServer() {
     }
 
     const { website, elapsedMs, message } = parsed.data;
-
     if (website && website.trim().length > 0) {
       res.status(400).json({ error: 'Submission rejected by spam filter.' });
       return;
     }
-
     if (typeof elapsedMs === 'number' && elapsedMs < 1500) {
       res.status(400).json({ error: 'Please take a moment before submitting your message.' });
       return;
     }
-
     const urlMatches = message.match(/https?:\/\//gi) || [];
     if (urlMatches.length > 5) {
       res.status(400).json({ error: 'Message contains too many links.' });
       return;
     }
 
-    res.json({
-      accepted: true,
-      validated: {
-        name: parsed.data.name,
-        email: parsed.data.email,
-        subject: parsed.data.subject,
-        message: parsed.data.message,
-      },
+    const saved = store.createContactMessage({
+      name: parsed.data.name,
+      email: parsed.data.email,
+      subject: parsed.data.subject,
+      message: parsed.data.message,
     });
+    res.status(201).json({ accepted: true, id: saved.id });
   });
 
-  // Validated file upload endpoint (Super Admin only)
+  // --- Protected Admin CMS Routes ---
+
+  app.get('/api/admin/overview', authManager.requireAdminSession, (_req, res) => {
+    res.json(store.getOverview());
+  });
+
+  app.post('/api/admin/seed', authManager.requireAdminSession, csrfGuard, (_req, res) => {
+    const count = store.seedStarterContent();
+    res.json({ ok: true, count });
+  });
+
+  app.get('/api/admin/profile', authManager.requireAdminSession, (_req, res) => {
+    res.json(store.getProfile());
+  });
+
+  app.put('/api/admin/profile', authManager.requireAdminSession, csrfGuard, (req, res) => {
+    const parsed = profileSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid profile data.' });
+      return;
+    }
+    res.json(store.saveProfile(parsed.data));
+  });
+
+  app.get('/api/admin/settings', authManager.requireAdminSession, (_req, res) => {
+    res.json(store.getSettings());
+  });
+
+  app.put('/api/admin/settings', authManager.requireAdminSession, csrfGuard, (req, res) => {
+    const parsed = websiteSettingsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid settings data.' });
+      return;
+    }
+    res.json(store.saveSettings(parsed.data));
+  });
+
+  app.get('/api/admin/collections/:name', authManager.requireAdminSession, (req, res) => {
+    const name = String(req.params.name) as ManagedCollectionName;
+    if (!READABLE_COLLECTIONS.has(name)) {
+      res.status(404).json({ error: 'Unknown collection.' });
+      return;
+    }
+    const orderByCreated = req.query.orderBy === 'createdAt';
+    const limit = Number(req.query.limit || 100);
+    res.json({ items: store.listCollection(name, orderByCreated, Number.isFinite(limit) ? limit : 100) });
+  });
+
+  app.post('/api/admin/collections/:name', authManager.requireAdminSession, csrfGuard, (req, res) => {
+    const name = String(req.params.name);
+    const schema = CONTENT_SCHEMA_MAP[name];
+    if (!schema) {
+      res.status(404).json({ error: 'Collection does not support creation.' });
+      return;
+    }
+    const parsed = schema.safeParse(req.body?.data ?? req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid record data.' });
+      return;
+    }
+    const label = String(req.body?.label || name).slice(0, 160);
+    const created = store.createContent(
+      name as Exclude<ManagedCollectionName, 'auditLogs' | 'contactMessages' | 'notifications' | 'mediaFiles'>,
+      parsed.data as Record<string, unknown>,
+      label,
+    );
+    res.status(201).json(created);
+  });
+
+  app.put('/api/admin/collections/:name/:id', authManager.requireAdminSession, csrfGuard, (req, res) => {
+    const name = String(req.params.name);
+    const id = String(req.params.id);
+    const schema = CONTENT_SCHEMA_MAP[name];
+    if (!schema || !isSafeRecordId(id)) {
+      res.status(400).json({ error: 'Invalid collection or record ID.' });
+      return;
+    }
+    const parsed = schema.safeParse(req.body?.data ?? req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid record data.' });
+      return;
+    }
+    const label = String(req.body?.label || id).slice(0, 160);
+    const updated = store.updateContent(
+      name as Exclude<ManagedCollectionName, 'auditLogs' | 'contactMessages' | 'notifications' | 'mediaFiles'>,
+      id,
+      parsed.data as Record<string, unknown>,
+      label,
+    );
+    if (!updated) {
+      res.status(404).json({ error: 'Record not found.' });
+      return;
+    }
+    res.json(updated);
+  });
+
+  app.delete('/api/admin/collections/:name/:id', authManager.requireAdminSession, csrfGuard, (req, res) => {
+    const name = String(req.params.name) as ManagedCollectionName;
+    const id = String(req.params.id);
+    if (!READABLE_COLLECTIONS.has(name) || name === 'auditLogs' || !isSafeRecordId(id)) {
+      res.status(400).json({ error: 'Deletion not allowed for this resource.' });
+      return;
+    }
+    const label = String(req.query.label || id).slice(0, 160);
+    const result = store.deleteContent(name, id, label);
+    if (!result.deleted) {
+      res.status(404).json({ error: 'Record not found.' });
+      return;
+    }
+    // Clean up local uploaded media file if deleting a mediaFiles record
+    if (name === 'mediaFiles' && result.removedItem?.storageType === 'local_server') {
+      const filename = String(result.removedItem.filename || '');
+      const filePath = safeResolveUpload(filename);
+      if (filePath && fs.existsSync(filePath)) {
+        try {
+          fs.unlinkSync(filePath);
+        } catch {
+          // ignore cleanup error
+        }
+      }
+    }
+    res.json({ deleted: true });
+  });
+
+  app.put('/api/admin/contact-messages/:id', authManager.requireAdminSession, csrfGuard, (req, res) => {
+    const id = String(req.params.id);
+    if (!isSafeRecordId(id)) {
+      res.status(400).json({ error: 'Invalid message ID.' });
+      return;
+    }
+    const parsed = contactUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid update payload.' });
+      return;
+    }
+    const updated = store.updateContactMessage(id, parsed.data);
+    if (!updated) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    res.json(updated);
+  });
+
+  app.put('/api/admin/notifications/:id', authManager.requireAdminSession, csrfGuard, (req, res) => {
+    const id = String(req.params.id);
+    if (!isSafeRecordId(id)) {
+      res.status(400).json({ error: 'Invalid notification ID.' });
+      return;
+    }
+    const parsed = notificationUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid notification update.' });
+      return;
+    }
+    const updated = store.markNotificationRead(id, parsed.data.isRead);
+    if (!updated) {
+      res.status(404).json({ error: 'Notification not found.' });
+      return;
+    }
+    res.json(updated);
+  });
+
+  app.post('/api/admin/media/external', authManager.requireAdminSession, csrfGuard, (req, res) => {
+    const parsed = externalMediaSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid media link.' });
+      return;
+    }
+    const created = store.addMediaFile({
+      filename: parsed.data.originalName,
+      originalName: parsed.data.originalName,
+      mimeType: parsed.data.mimeType,
+      sizeBytes: 0,
+      url: parsed.data.url,
+      category: parsed.data.category,
+      altText: parsed.data.altText,
+      storageType: 'external_url',
+    });
+    res.status(201).json(created);
+  });
+
+  // Validated file upload endpoint (Admin session + CSRF)
   app.post(
     '/api/media/upload',
     uploadLimiter,
-    requireVerifiedUser,
-    requirePrimaryAdmin,
+    authManager.requireAdminSession,
+    csrfGuard,
     upload.single('file'),
-    (req: AuthRequest, res) => {
+    (req: SessionRequest, res) => {
       const file = req.file;
       if (!file) {
         res.status(400).json({ error: 'No file provided.' });
@@ -355,9 +752,7 @@ async function startServer() {
       const safeExt = allowedExts.includes(rawExt) ? rawExt : allowedExts[0];
 
       if (!hasValidMagicBytes(file.buffer, file.mimetype)) {
-        res.status(400).json({
-          error: 'File content does not match its declared type.',
-        });
+        res.status(400).json({ error: 'File content does not match its declared type.' });
         return;
       }
 
@@ -368,16 +763,25 @@ async function startServer() {
         return;
       }
 
+      const categoryRaw = String(req.body?.category || 'general');
+      const category = ['profile', 'project', 'certificate', 'blog', 'general'].includes(categoryRaw)
+        ? (categoryRaw as 'profile' | 'project' | 'certificate' | 'blog' | 'general')
+        : 'general';
+      const altText = String(req.body?.altText || '').slice(0, 240);
+
       try {
         fs.writeFileSync(destination, file.buffer, { flag: 'wx' });
-        res.status(201).json({
+        const record = store.addMediaFile({
           filename,
           originalName: path.basename(file.originalname || filename).slice(0, 180),
           mimeType: file.mimetype,
           sizeBytes: file.size,
           url: `/api/media/file/${filename}`,
+          category,
+          altText,
           storageType: 'local_server',
         });
+        res.status(201).json(record);
       } catch (err) {
         console.error('Media write error:', err);
         res.status(500).json({ error: 'Failed to store uploaded file.' });
@@ -404,8 +808,8 @@ async function startServer() {
     res.sendFile(filePath);
   });
 
-  // Delete uploaded file (Super Admin only)
-  app.delete('/api/media/file/:filename', requireVerifiedUser, requirePrimaryAdmin, (req: AuthRequest, res) => {
+  // Delete uploaded file (Admin session + CSRF)
+  app.delete('/api/media/file/:filename', authManager.requireAdminSession, csrfGuard, (req, res) => {
     const filename = String(req.params.filename || '');
     const filePath = safeResolveUpload(filename);
     if (!filePath) {

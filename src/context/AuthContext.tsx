@@ -1,298 +1,265 @@
-import { createContext, useContext, useEffect, useState, useCallback, useRef, type ReactNode } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
-import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react';
 import {
-  auth,
-  db,
-  signInWithGoogle,
-  logOutUser,
-  authFetch,
-  testFirestoreConnection,
-} from '../lib/firebase.ts';
-import type { AdminRole } from '../shared/types.ts';
-import { recordAuditLog } from '../lib/dataService.ts';
+  adminFetch,
+  setInMemoryCsrfToken,
+  registerSessionExpiredHandler,
+} from '../lib/adminSession.ts';
 
-export type AuthDenialReason =
-  | 'unauthorized'
-  | 'unverified'
-  | 'session_expired'
-  | 'network_error'
-  | null;
-
-interface VerifyResponse {
-  verified?: boolean;
-  uid?: string;
-  email?: string;
-  displayName?: string;
-  isPrimaryOwner?: boolean;
-  role?: AdminRole | null;
-  isAuthorized?: boolean;
+interface SessionResponse {
+  authenticated?: boolean;
+  setupRequired?: boolean;
+  envConfigured?: boolean;
+  envHashInvalid?: boolean;
+  credentialSource?: 'env' | 'setup' | 'none';
+  role?: 'super_admin';
+  csrfToken?: string;
+  expiresAt?: number;
+  adminLabel?: string;
   error?: string;
   code?: string;
+  retryAfterSeconds?: number;
+  remainingAttempts?: number;
 }
 
 interface AuthContextValue {
-  user: User | null;
   authReady: boolean;
-  verifying: boolean;
-  signingIn: boolean;
-  isAuthorizedAdmin: boolean;
-  adminRole: AdminRole | null;
-  canWrite: boolean;
-  isSuperAdmin: boolean;
-  denialReason: AuthDenialReason;
+  isAuthenticated: boolean;
+  setupRequired: boolean;
+  envConfigured: boolean;
+  envHashInvalid: boolean;
+  credentialSource: 'env' | 'setup' | 'none';
+  expiresAt: number | null;
+  adminLabel: string;
+  submitting: boolean;
   authError: string | null;
-  signIn: () => Promise<void>;
-  signOut: () => Promise<void>;
-  retryVerification: () => Promise<void>;
+  sessionExpiredNotice: boolean;
+  login: (password: string) => Promise<boolean>;
+  setupPassword: (password: string) => Promise<boolean>;
+  logout: () => Promise<void>;
+  changePassword: (
+    currentPassword: string,
+    newPassword: string,
+  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  refreshSession: () => Promise<void>;
   clearError: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-function friendlyAuthError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err);
-  if (raw.includes('auth/popup-closed-by-user')) {
-    return 'Sign-in was cancelled before finishing. Please try again.';
-  }
-  if (raw.includes('auth/popup-blocked')) {
-    return 'Your browser blocked the sign-in window. Allow pop-ups for this site and try again.';
-  }
-  if (raw.includes('auth/network-request-failed')) {
-    return 'Network error while connecting to Google. Check your connection and try again.';
-  }
-  if (raw.includes('auth/too-many-requests')) {
-    return 'Too many sign-in attempts. Please wait a moment before trying again.';
-  }
-  if (raw.includes('auth/unauthorized-domain')) {
-    return 'This domain is not authorized for Google Sign-In.';
-  }
-  return 'Could not complete sign-in. Please try again.';
-}
-
-async function ensureSuperAdminRecord(firebaseUser: User, email: string, displayName: string): Promise<void> {
-  try {
-    const adminRef = doc(db, 'admins', firebaseUser.uid);
-    const snap = await getDoc(adminRef);
-    if (!snap.exists()) {
-      // Strictly allowed by Firestore rules only when request.auth.token.email is the verified owner email
-      await setDoc(adminRef, {
-        uid: firebaseUser.uid,
-        email,
-        displayName: displayName.slice(0, 120),
-        role: 'super_admin',
-        active: true,
-        addedBy: firebaseUser.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (err) {
-    console.warn('Super Admin Firestore sync warning:', err);
-  }
-}
-
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [verifying, setVerifying] = useState(false);
-  const [signingIn, setSigningIn] = useState(false);
-  const [adminRole, setAdminRole] = useState<AdminRole | null>(null);
-  const [denialReason, setDenialReason] = useState<AuthDenialReason>(null);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [setupRequired, setSetupRequired] = useState(false);
+  const [envConfigured, setEnvConfigured] = useState(false);
+  const [envHashInvalid, setEnvHashInvalid] = useState(false);
+  const [credentialSource, setCredentialSource] = useState<'env' | 'setup' | 'none'>('none');
+  const [expiresAt, setExpiresAt] = useState<number | null>(null);
+  const [adminLabel, setAdminLabel] = useState('Administrator');
+  const [submitting, setSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const explicitSignInRef = useRef(false);
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState(false);
 
-  const resolveAuthorization = useCallback(async (firebaseUser: User | null) => {
-    setUser(firebaseUser);
-    setAuthError(null);
-    setDenialReason(null);
-
-    if (!firebaseUser) {
-      setAdminRole(null);
-      setVerifying(false);
-      setAuthReady(true);
-      return;
-    }
-
-    if (!firebaseUser.emailVerified) {
-      setAdminRole(null);
-      setDenialReason('unverified');
-      setAuthError('Please verify your Google email address before accessing the admin dashboard.');
-      setVerifying(false);
-      setAuthReady(true);
-      return;
-    }
-
-    setVerifying(true);
-    try {
-      // Step 1: Verify ID token cryptographically on the backend and resolve primary Super Admin role
-      const res = await authFetch('/api/auth/verify', { method: 'POST' }, firebaseUser);
-      const data = (await res.json().catch(() => ({}))) as VerifyResponse;
-
-      if (res.status === 401) {
-        // Token expired or invalid even after refresh — sign out cleanly to prevent login loops
-        setAdminRole(null);
-        setDenialReason('session_expired');
-        setAuthError(data.error || 'Your session has expired. Please sign in again.');
-        await logOutUser().catch(() => {});
-        return;
-      }
-
-      if (res.status === 403 && data.code === 'EMAIL_UNVERIFIED') {
-        setAdminRole(null);
-        setDenialReason('unverified');
-        setAuthError(data.error || 'Email verification is required.');
-        return;
-      }
-
-      if (res.ok && data.verified && data.isPrimaryOwner && data.role === 'super_admin') {
-        setAdminRole('super_admin');
-        setDenialReason(null);
-        await ensureSuperAdminRecord(
-          firebaseUser,
-          data.email || (firebaseUser.email || '').trim().toLowerCase(),
-          data.displayName || firebaseUser.displayName || 'Aryal Sahil',
-        );
-        if (explicitSignInRef.current) {
-          explicitSignInRef.current = false;
-          await recordAuditLog({
-            actorUid: firebaseUser.uid,
-            actorEmail: data.email || (firebaseUser.email || '').trim().toLowerCase(),
-            action: 'SIGN_IN',
-            module: 'auth',
-            recordId: firebaseUser.uid,
-            summary: 'Signed in as Super Admin via Google Authentication',
-          });
-        }
-        return;
-      }
-
-      if (!res.ok) {
-        // Backend verification unavailable (e.g., transient 5xx/429) — avoid falsely labeling the user unauthorized
-        setAdminRole(null);
-        setDenialReason('network_error');
-        setAuthError(data.error || 'Could not verify your session right now. Please try again.');
-        return;
-      }
-
-      // Step 2: Non-owner verified user — check rule-protected Firestore RBAC record (/admins/{uid})
-      const snap = await getDoc(doc(db, 'admins', firebaseUser.uid));
-      if (snap.exists() && snap.data()?.active === true) {
-        const role = snap.data()?.role as AdminRole;
-        if (role === 'super_admin' || role === 'editor' || role === 'viewer') {
-          setAdminRole(role);
-          setDenialReason(null);
-          if (explicitSignInRef.current) {
-            explicitSignInRef.current = false;
-            await recordAuditLog({
-              actorUid: firebaseUser.uid,
-              actorEmail: data.email || (firebaseUser.email || '').trim().toLowerCase(),
-              action: 'SIGN_IN',
-              module: 'auth',
-              recordId: firebaseUser.uid,
-              summary: `Signed in as ${role} via Google Authentication`,
-            });
-          }
-          return;
-        }
-      }
-
-      // Genuinely unauthorized account
-      explicitSignInRef.current = false;
-      setAdminRole(null);
-      setDenialReason('unauthorized');
-    } catch {
-      // Network/proxy failure: fall back strictly to Firestore security-rule-enforced RBAC document lookup
-      try {
-        const snap = await getDoc(doc(db, 'admins', firebaseUser.uid));
-        if (snap.exists() && snap.data()?.active === true) {
-          const role = snap.data()?.role as AdminRole;
-          if (role === 'super_admin' || role === 'editor' || role === 'viewer') {
-            setAdminRole(role);
-            setDenialReason(null);
-            return;
-          }
-        }
-        setAdminRole(null);
-        setDenialReason('network_error');
-        setAuthError('Unable to reach the verification service. Please check your connection and retry.');
-      } catch {
-        setAdminRole(null);
-        setDenialReason('network_error');
-        setAuthError('Unable to reach the verification service. Please check your connection and retry.');
-      }
-    } finally {
-      setVerifying(false);
-      setAuthReady(true);
+  const applyUnauthenticated = useCallback((expired = false) => {
+    setInMemoryCsrfToken('');
+    setIsAuthenticated(false);
+    setExpiresAt(null);
+    if (expired) {
+      setSessionExpiredNotice(true);
+      setAuthError('Your session has expired. Please enter your password to sign in again.');
     }
   }, []);
 
-  useEffect(() => {
-    void testFirestoreConnection();
-    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
-      void resolveAuthorization(firebaseUser);
-    });
-    return () => unsubscribe();
-  }, [resolveAuthorization]);
-
-  const signIn = useCallback(async () => {
-    if (signingIn) return;
-    setSigningIn(true);
-    setAuthError(null);
-    setDenialReason(null);
-    explicitSignInRef.current = true;
+  const refreshSession = useCallback(async () => {
     try {
-      await signInWithGoogle();
-    } catch (err) {
-      explicitSignInRef.current = false;
-      setAuthError(friendlyAuthError(err));
+      const res = await fetch('/api/admin/auth/session', {
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      });
+      const data = (await res.json().catch(() => ({}))) as SessionResponse;
+      setSetupRequired(Boolean(data.setupRequired));
+      setEnvConfigured(Boolean(data.envConfigured));
+      setEnvHashInvalid(Boolean(data.envHashInvalid));
+      setCredentialSource(data.credentialSource || 'none');
+
+      if (res.ok && data.authenticated && data.csrfToken) {
+        setInMemoryCsrfToken(data.csrfToken);
+        setIsAuthenticated(true);
+        setExpiresAt(typeof data.expiresAt === 'number' ? data.expiresAt : null);
+        setAdminLabel(data.adminLabel || 'Administrator');
+        setSessionExpiredNotice(false);
+      } else {
+        applyUnauthenticated(false);
+      }
+    } catch {
+      applyUnauthenticated(false);
     } finally {
-      setSigningIn(false);
+      setAuthReady(true);
     }
-  }, [signingIn]);
+  }, [applyUnauthenticated]);
 
-  const signOut = useCallback(async () => {
-    explicitSignInRef.current = false;
-    if (user && adminRole) {
-      await recordAuditLog({
-        actorUid: user.uid,
-        actorEmail: user.email || '',
-        action: 'SIGN_OUT',
-        module: 'auth',
-        recordId: user.uid,
-        summary: 'Signed out of admin dashboard',
-      }).catch(() => {});
+  useEffect(() => {
+    registerSessionExpiredHandler(() => applyUnauthenticated(true));
+    void refreshSession();
+    return () => registerSessionExpiredHandler(null);
+  }, [applyUnauthenticated, refreshSession]);
+
+  // Proactively transition back to login when the session expires
+  useEffect(() => {
+    if (!isAuthenticated || !expiresAt) return;
+    const msLeft = expiresAt - Date.now();
+    if (msLeft <= 0) {
+      applyUnauthenticated(true);
+      return;
     }
-    await logOutUser();
-    setAdminRole(null);
-    setDenialReason(null);
+    const timer = window.setTimeout(() => {
+      applyUnauthenticated(true);
+    }, Math.min(msLeft + 500, 2_147_000_000));
+    return () => window.clearTimeout(timer);
+  }, [isAuthenticated, expiresAt, applyUnauthenticated]);
+
+  const login = useCallback(
+    async (password: string): Promise<boolean> => {
+      if (submitting) return false;
+      setSubmitting(true);
+      setAuthError(null);
+      setSessionExpiredNotice(false);
+      try {
+        const res = await fetch('/api/admin/auth/login', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          body: JSON.stringify({ password }),
+        });
+        const data = (await res.json().catch(() => ({}))) as SessionResponse;
+        if (!res.ok || !data.authenticated || !data.csrfToken) {
+          if (data.code === 'SETUP_REQUIRED') {
+            setSetupRequired(true);
+          }
+          let message = data.error || 'Invalid password. Please try again.';
+          if (
+            data.code === 'INVALID_PASSWORD' &&
+            typeof data.remainingAttempts === 'number' &&
+            data.remainingAttempts > 0 &&
+            data.remainingAttempts <= 2
+          ) {
+            message += ` (${data.remainingAttempts} attempt${data.remainingAttempts === 1 ? '' : 's'} left before temporary lockout.)`;
+          }
+          setAuthError(message);
+          return false;
+        }
+
+        setInMemoryCsrfToken(data.csrfToken);
+        setIsAuthenticated(true);
+        setSetupRequired(false);
+        setEnvConfigured(Boolean(data.envConfigured));
+        setCredentialSource(data.credentialSource || 'env');
+        setExpiresAt(typeof data.expiresAt === 'number' ? data.expiresAt : null);
+        setAdminLabel(data.adminLabel || 'Administrator');
+        setAuthError(null);
+        return true;
+      } catch {
+        setAuthError('Unable to reach the server. Please check your connection and try again.');
+        return false;
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [submitting],
+  );
+
+  const setupPassword = useCallback(
+    async (password: string): Promise<boolean> => {
+      if (submitting) return false;
+      setSubmitting(true);
+      setAuthError(null);
+      try {
+        const res = await fetch('/api/admin/auth/setup', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          body: JSON.stringify({ password }),
+        });
+        const data = (await res.json().catch(() => ({}))) as SessionResponse;
+        if (!res.ok || !data.authenticated || !data.csrfToken) {
+          if (data.code === 'ALREADY_CONFIGURED') {
+            setSetupRequired(false);
+            await refreshSession();
+          }
+          setAuthError(data.error || 'Could not save the admin password.');
+          return false;
+        }
+
+        setInMemoryCsrfToken(data.csrfToken);
+        setIsAuthenticated(true);
+        setSetupRequired(false);
+        setEnvConfigured(false);
+        setCredentialSource('setup');
+        setExpiresAt(typeof data.expiresAt === 'number' ? data.expiresAt : null);
+        setAdminLabel(data.adminLabel || 'Administrator');
+        setAuthError(null);
+        return true;
+      } catch {
+        setAuthError('Unable to reach the server. Please try again.');
+        return false;
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [submitting, refreshSession],
+  );
+
+  const logout = useCallback(async () => {
+    try {
+      await adminFetch('/api/admin/auth/logout', { method: 'POST' });
+    } catch {
+      // Clear local session state even if request fails
+    }
+    applyUnauthenticated(false);
     setAuthError(null);
-  }, [user, adminRole]);
+    setSessionExpiredNotice(false);
+  }, [applyUnauthenticated]);
 
-  const retryVerification = useCallback(async () => {
-    await resolveAuthorization(auth.currentUser);
-  }, [resolveAuthorization]);
-
-  const isAuthorizedAdmin = Boolean(user && adminRole);
-  const canWrite = adminRole === 'super_admin' || adminRole === 'editor';
-  const isSuperAdmin = adminRole === 'super_admin';
+  const changePassword = useCallback(async (currentPassword: string, newPassword: string) => {
+    try {
+      const res = await adminFetch('/api/admin/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string; error?: string };
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || 'Could not update password.' };
+      }
+      return { ok: true, message: data.message || 'Password updated successfully.' };
+    } catch {
+      return { ok: false, error: 'Network error while updating password.' };
+    }
+  }, []);
 
   return (
     <AuthContext.Provider
       value={{
-        user,
         authReady,
-        verifying,
-        signingIn,
-        isAuthorizedAdmin,
-        adminRole,
-        canWrite,
-        isSuperAdmin,
-        denialReason,
+        isAuthenticated,
+        setupRequired,
+        envConfigured,
+        envHashInvalid,
+        credentialSource,
+        expiresAt,
+        adminLabel,
+        submitting,
         authError,
-        signIn,
-        signOut,
-        retryVerification,
+        sessionExpiredNotice,
+        login,
+        setupPassword,
+        logout,
+        changePassword,
+        refreshSession,
         clearError: () => setAuthError(null),
       }}
     >

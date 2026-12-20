@@ -61,7 +61,7 @@ export function AdminOverview({
     setStatusMessage(null);
     try {
       const count = await seedStarterContent(actor);
-      setStatusMessage(`Initialized ${count} starter records in Firestore.`);
+      setStatusMessage(`Initialized ${count} starter portfolio records.`);
       onPortfolioChanged();
       await load();
     } catch (err) {

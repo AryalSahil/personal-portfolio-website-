@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo, useCallback, type ChangeEvent, type FormEvent } from 'react';
-import { Upload, Trash2, Copy, Check, Search, Plus, FileText, Link as LinkIcon } from 'lucide-react';
+import { Upload, Trash2, Copy, Check, Search, Plus, FileText, Link as LinkIcon, Eye, EyeOff, ShieldCheck } from 'lucide-react';
 import {
   fetchAdminCollection,
   updateContactMessage,
@@ -8,8 +8,6 @@ import {
   addExternalMediaLink,
   deleteMediaRecord,
   markNotificationRead,
-  saveAdminUser,
-  deleteAdminUser,
   formatDateTime,
 } from '../../lib/dataService.ts';
 import type {
@@ -18,9 +16,8 @@ import type {
   MediaCategory,
   NotificationItem,
   AuditLog,
-  AdminUser,
-  AdminRole,
 } from '../../shared/types.ts';
+import { useAuth } from '../../context/AuthContext.tsx';
 import { SafeImage } from '../ui/SafeImage.tsx';
 import { AdminModal, Field, inputClass, StatusText } from './AdminFormPrimitives.tsx';
 
@@ -541,129 +538,161 @@ export function AuditLogsPanel() {
   );
 }
 
-// --- 5. Admin User & Role Management Panel ---
-export function AdminUsersPanel({
-  actor,
-  isSuperAdmin,
-}: {
-  actor: { uid: string; email: string };
-  isSuperAdmin: boolean;
-}) {
-  const [admins, setAdmins] = useState<AdminUser[]>([]);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [uid, setUid] = useState('');
-  const [email, setEmail] = useState('');
-  const [displayName, setDisplayName] = useState('');
-  const [role, setRole] = useState<AdminRole>('editor');
-  const [active, setActive] = useState(true);
-  const [err, setErr] = useState<string | null>(null);
+// --- 5. Admin Security & Password Panel ---
+export function AdminSecurityPanel() {
+  const { envConfigured, expiresAt, changePassword, logout } = useAuth();
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [showCurrent, setShowCurrent] = useState(false);
+  const [showNew, setShowNew] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      setAdmins(await fetchAdminCollection<AdminUser>('admins', undefined, 50));
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Unable to load admin accounts.');
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const handleSave = async (e: FormEvent) => {
+  const handleChangePassword = async (e: FormEvent) => {
     e.preventDefault();
-    setErr(null);
-    if (!isSuperAdmin) return;
-    try {
-      await saveAdminUser({ uid: uid.trim(), email: email.trim(), displayName: displayName.trim(), role, active }, true, actor);
-      setModalOpen(false);
-      setUid('');
-      setEmail('');
-      setDisplayName('');
-      await load();
-    } catch (error) {
-      setErr(error instanceof Error ? error.message : 'Could not save admin account.');
+    setFeedback(null);
+    if (newPassword.length < 8) {
+      setFeedback({ type: 'err', text: 'New password must be at least 8 characters long.' });
+      return;
     }
+    setSaving(true);
+    const result = await changePassword(currentPassword, newPassword);
+    setSaving(false);
+    if (!result.ok) {
+      setFeedback({ type: 'err', text: result.error || 'Could not update password.' });
+      return;
+    }
+    setCurrentPassword('');
+    setNewPassword('');
+    setFeedback({ type: 'ok', text: result.message || 'Password updated successfully.' });
   };
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">Admin Users &amp; Roles</h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400">Primary owner ({actor.email}) has full super_admin privileges enforced in Firestore security rules.</p>
-        </div>
-        {isSuperAdmin && (
-          <button type="button" onClick={() => setModalOpen(true)} className="px-4 py-2 text-sm font-medium rounded-lg bg-blue-600 text-white inline-flex items-center gap-1.5 cursor-pointer shrink-0">
-            <Plus className="w-4 h-4" />
-            <span>Add Admin</span>
-          </button>
-        )}
+      <div>
+        <h2 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+          Security &amp; Access
+        </h2>
+        <p className="text-sm text-slate-500 dark:text-slate-400">
+          Manage your password-protected private administration session.
+        </p>
       </div>
 
-      {err && <div className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-sm text-red-700 dark:text-red-300">{err}</div>}
-
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800">
-        {admins.length === 0 ? (
-          <div className="p-5 flex items-center justify-between gap-4">
-            <div>
-              <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">Primary Super Admin</p>
-              <p className="text-xs text-slate-500">{actor.email} · super_admin</p>
-            </div>
-            <StatusText status="active" />
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+        <div className="flex items-start gap-3">
+          <div className="w-9 h-9 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-5 h-5" />
           </div>
-        ) : (
-          admins.map((a) => (
-            <div key={a.uid} className="p-5 flex items-center justify-between gap-4">
-              <div>
-                <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                  {a.displayName} {a.uid === actor.uid ? '(You)' : ''}
-                </p>
-                <p className="text-xs font-mono text-slate-500">
-                  {a.email} · {a.role === 'super_admin' ? 'Super Admin' : a.role} · {a.uid}
-                </p>
-              </div>
-              <div className="flex items-center gap-3">
-                <StatusText status={a.active ? 'active' : 'inactive'} />
-                {isSuperAdmin && a.uid !== actor.uid && (
-                  <button
-                    type="button"
-                    onClick={() => deleteAdminUser(a.uid, a.email, actor).then(load)}
-                    className="p-1.5 rounded text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-            </div>
-          ))
-        )}
+          <div className="space-y-1">
+            <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">Active HTTP-only Session</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Credentials are verified exclusively on the server using salted password hashing, protected by CSRF
+              verification and temporary lockout after repeated failed attempts.
+            </p>
+          </div>
+        </div>
+
+        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800 text-sm">
+          <div>
+            <dt className="text-xs text-slate-500 dark:text-slate-400">Password source</dt>
+            <dd className="mt-0.5 font-medium text-slate-900 dark:text-slate-100">
+              {envConfigured ? 'Environment secret (ADMIN_PASSWORD_HASH)' : 'Configured server hash'}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs text-slate-500 dark:text-slate-400">Session expires</dt>
+            <dd className="mt-0.5 font-mono tabular-nums text-xs text-slate-800 dark:text-slate-200">
+              {expiresAt ? new Date(expiresAt).toLocaleString('en-IN') : '—'}
+            </dd>
+          </div>
+        </dl>
+
+        <div className="pt-2">
+          <button
+            type="button"
+            onClick={() => void logout()}
+            className="px-4 py-2 text-xs font-medium rounded-lg border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+          >
+            End Current Session (Log Out)
+          </button>
+        </div>
       </div>
 
-      {modalOpen && (
-        <AdminModal title="Add Authorized Administrator" onClose={() => setModalOpen(false)}>
-          <form onSubmit={handleSave} className="space-y-4">
-            <Field label="Firebase Auth UID"><input className={inputClass} required value={uid} onChange={(e) => setUid(e.target.value)} /></Field>
-            <Field label="Verified Email"><input className={inputClass} type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
-            <Field label="Display Name"><input className={inputClass} required value={displayName} onChange={(e) => setDisplayName(e.target.value)} /></Field>
-            <Field label="Role">
-              <select className={inputClass} value={role} onChange={(e) => setRole(e.target.value as AdminRole)}>
-                <option value="editor">editor (manage content)</option>
-                <option value="viewer">viewer (read only)</option>
-                <option value="super_admin">super_admin (full access)</option>
-              </select>
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 max-w-lg">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Change Password</h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            {envConfigured
+              ? 'Your password is controlled by the ADMIN_PASSWORD_HASH server secret. Update that secret to rotate your password.'
+              : 'Update the admin password stored securely as a bcrypt hash on the server.'}
+          </p>
+        </div>
+
+        {feedback && (
+          <div
+            className={`rounded-lg px-4 py-3 text-sm border ${
+              feedback.type === 'ok'
+                ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                : 'border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300'
+            }`}
+          >
+            {feedback.text}
+          </div>
+        )}
+
+        {!envConfigured && (
+          <form onSubmit={handleChangePassword} className="space-y-4">
+            <Field label="Current Password">
+              <div className="relative">
+                <input
+                  type={showCurrent ? 'text' : 'password'}
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className={`${inputClass} pr-10`}
+                  autoComplete="current-password"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCurrent((p) => !p)}
+                  aria-label={showCurrent ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  {showCurrent ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </Field>
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} className="w-4 h-4 accent-blue-600" />
-              <span>Account active</span>
-            </label>
-            <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setModalOpen(false)} className="px-4 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-800 cursor-pointer">Cancel</button>
-              <button type="submit" className="px-4 py-2 text-sm font-medium rounded-lg bg-blue-600 text-white cursor-pointer">Save Admin</button>
-            </div>
+            <Field label="New Password (min 8 characters)">
+              <div className="relative">
+                <input
+                  type={showNew ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className={`${inputClass} pr-10`}
+                  autoComplete="new-password"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowNew((p) => !p)}
+                  aria-label={showNew ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  {showNew ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </Field>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 text-sm font-medium rounded-lg bg-slate-900 text-white dark:bg-blue-600 hover:opacity-90 disabled:opacity-60 cursor-pointer"
+            >
+              {saving ? 'Updating...' : 'Update Password'}
+            </button>
           </form>
-        </AdminModal>
-      )}
+        )}
+      </div>
     </div>
   );
 }

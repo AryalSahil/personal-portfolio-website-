@@ -95,6 +95,7 @@ function PortfolioShell() {
       <AdminDashboard
         onExitToSite={() => navigate('/')}
         onPortfolioChanged={() => void loadPortfolio()}
+        onAuthenticated={() => navigate('/admin')}
       />
     );
   }
