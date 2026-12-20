@@ -1,4 +1,5 @@
 import { adminFetch } from './adminSession.ts';
+import { broadcastTabSync } from './liveSync.ts';
 import type {
   Profile,
   Experience,
@@ -14,18 +15,9 @@ import type {
   AuditLog,
   WebsiteSettings,
   MediaCategory,
+  ContentStatus,
   TimestampValue,
 } from '../shared/types.ts';
-import {
-  INITIAL_PROFILE,
-  INITIAL_SETTINGS,
-  INITIAL_EXPERIENCES,
-  INITIAL_PROJECTS,
-  INITIAL_SKILLS,
-  INITIAL_COMMUNITY,
-  INITIAL_BLOG_CATEGORIES,
-  INITIAL_BLOG_POSTS,
-} from '../shared/seedData.ts';
 
 export function formatTimestamp(value: TimestampValue | undefined): string {
   if (!value) return '—';
@@ -73,6 +65,8 @@ async function parseJsonOrThrow<T>(response: Response, fallbackMsg: string): Pro
 // --- Public Portfolio Loaders ---
 
 export interface PublicPortfolioData {
+  version?: number;
+  updatedAt?: string;
   profile: Profile;
   settings: WebsiteSettings;
   experiences: Experience[];
@@ -84,20 +78,11 @@ export interface PublicPortfolioData {
   blogPosts: BlogPost[];
 }
 
-export async function fetchPublicPortfolio(): Promise<PublicPortfolioData> {
-  const response = await fetch('/api/portfolio');
+export async function fetchPublicPortfolio(versionHint?: number): Promise<PublicPortfolioData> {
+  const url = versionHint ? `/api/portfolio?v=${encodeURIComponent(versionHint)}` : '/api/portfolio';
+  const response = await fetch(url, { cache: 'no-cache' });
   if (!response.ok) {
-    return {
-      profile: INITIAL_PROFILE,
-      settings: INITIAL_SETTINGS,
-      experiences: INITIAL_EXPERIENCES.map((item, idx) => ({ ...item, id: `starter-exp-${idx}` })),
-      projects: INITIAL_PROJECTS.map((item, idx) => ({ ...item, id: `starter-proj-${idx}` })),
-      certifications: [],
-      skills: INITIAL_SKILLS.map((item, idx) => ({ ...item, id: `starter-skill-${idx}` })),
-      communityActivities: INITIAL_COMMUNITY.map((item, idx) => ({ ...item, id: `starter-comm-${idx}` })),
-      blogCategories: INITIAL_BLOG_CATEGORIES.map((item, idx) => ({ ...item, id: `starter-cat-${idx}` })),
-      blogPosts: INITIAL_BLOG_POSTS.map((item, idx) => ({ ...item, id: `starter-post-${idx}` })),
-    };
+    throw new Error('Unable to load portfolio content from server.');
   }
   return (await response.json()) as PublicPortfolioData;
 }
@@ -148,6 +133,7 @@ export async function saveAdminProfile(
     body: JSON.stringify(data),
   });
   await parseJsonOrThrow<Profile>(response, 'Could not save profile.');
+  broadcastTabSync({ module: 'profile', action: 'update', visibility: 'public_changed' });
 }
 
 export async function fetchAdminSettings(): Promise<WebsiteSettings> {
@@ -164,6 +150,7 @@ export async function saveAdminSettings(
     body: JSON.stringify(data),
   });
   await parseJsonOrThrow<WebsiteSettings>(response, 'Could not save settings.');
+  broadcastTabSync({ module: 'settings', action: 'update', visibility: 'public_changed' });
 }
 
 export async function createContentDoc(
@@ -177,6 +164,7 @@ export async function createContentDoc(
     body: JSON.stringify({ data: payload, label }),
   });
   const created = await parseJsonOrThrow<{ id: string }>(response, `Could not create ${label}.`);
+  broadcastTabSync({ module: collectionName, action: 'create', recordId: created.id, visibility: 'public_changed' });
   return created.id;
 }
 
@@ -195,6 +183,24 @@ export async function updateContentDoc(
     },
   );
   await parseJsonOrThrow<unknown>(response, `Could not update ${label}.`);
+  broadcastTabSync({ module: collectionName, action: 'update', recordId: id, visibility: 'public_changed' });
+}
+
+export async function updateContentStatus(
+  collectionName: string,
+  id: string,
+  status: ContentStatus,
+  label: string,
+): Promise<void> {
+  const response = await adminFetch(
+    `/api/admin/collections/${encodeURIComponent(collectionName)}/${encodeURIComponent(id)}/status`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ status, label }),
+    },
+  );
+  await parseJsonOrThrow<unknown>(response, `Could not update status for ${label}.`);
+  broadcastTabSync({ module: collectionName, action: 'status', recordId: id, visibility: 'public_changed' });
 }
 
 export async function deleteContentDoc(
@@ -209,6 +215,7 @@ export async function deleteContentDoc(
     { method: 'DELETE' },
   );
   await parseJsonOrThrow<unknown>(response, `Could not delete ${label}.`);
+  broadcastTabSync({ module: collectionName, action: 'delete', recordId: id, visibility: 'public_changed' });
 }
 
 // --- Contact Messages ---
@@ -275,6 +282,14 @@ export async function deleteMediaRecord(
   await deleteContentDoc('mediaFiles', file.id, actor, file.originalName);
 }
 
+export async function cleanupOrphanedMedia(): Promise<{ removedRecords: number; removedFiles: number }> {
+  const response = await adminFetch('/api/admin/media/cleanup', { method: 'POST' });
+  return parseJsonOrThrow<{ removedRecords: number; removedFiles: number }>(
+    response,
+    'Could not clean up unused media files.',
+  );
+}
+
 // --- Starter Data Initialization ---
 
 export async function seedStarterContent(_actor?: { uid: string; email: string }): Promise<number> {
@@ -283,10 +298,12 @@ export async function seedStarterContent(_actor?: { uid: string; email: string }
     response,
     'Could not initialize starter content.',
   );
+  broadcastTabSync({ module: 'system', action: 'seed', visibility: 'public_changed' });
   return data.count;
 }
 
 export async function fetchDashboardOverview(): Promise<{
+  meta?: { version: number; updatedAt: string };
   counts: {
     totalProjects: number;
     publishedProjects: number;

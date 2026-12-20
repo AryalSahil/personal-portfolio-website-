@@ -89,6 +89,8 @@ export const profileSchema = z.object({
     .default({ github: '', linkedin: '', x: '', email: '', website: '' }),
 });
 
+export const contentStatusSchema = z.enum(['draft', 'published', 'unpublished', 'archived']);
+
 export const experienceSchema = z.object({
   title: z.string().trim().min(1).max(160),
   organization: z.string().trim().min(1).max(160),
@@ -101,7 +103,7 @@ export const experienceSchema = z.object({
   highlights: z.array(z.string().trim().min(1).max(240)).max(8).default([]),
   verificationUrl: safeUrlSchema.default(''),
   isFeatured: z.boolean().default(false),
-  status: z.enum(['draft', 'published']).default('published'),
+  status: contentStatusSchema.default('published'),
   sortOrder: z.number().int().min(0).max(9999).default(10),
 });
 
@@ -117,7 +119,7 @@ export const projectSchema = z.object({
   githubUrl: safeUrlSchema.default(''),
   liveUrl: safeUrlSchema.default(''),
   isFeatured: z.boolean().default(false),
-  status: z.enum(['draft', 'published']).default('published'),
+  status: contentStatusSchema.default('published'),
   sortOrder: z.number().int().min(0).max(9999).default(10),
 });
 
@@ -130,7 +132,7 @@ export const certificationSchema = z.object({
   mediaUrl: safeUrlSchema.default(''),
   mediaType: z.enum(['image', 'pdf']).default('image'),
   isFeatured: z.boolean().default(false),
-  status: z.enum(['draft', 'published']).default('published'),
+  status: contentStatusSchema.default('published'),
   sortOrder: z.number().int().min(0).max(9999).default(10),
 });
 
@@ -139,7 +141,7 @@ export const skillSchema = z.object({
   category: z.enum(['languages', 'frontend', 'backend', 'databases', 'cloud', 'tools']),
   proficiency: z.enum(['core', 'proficient', 'familiar']).default('proficient'),
   description: z.string().trim().max(240).default(''),
-  status: z.enum(['draft', 'published']).default('published'),
+  status: contentStatusSchema.default('published'),
   sortOrder: z.number().int().min(0).max(9999).default(10),
 });
 
@@ -154,7 +156,7 @@ export const communityActivitySchema = z.object({
   coverImageUrl: safeUrlSchema.default(''),
   externalUrl: safeUrlSchema.default(''),
   isFeatured: z.boolean().default(false),
-  status: z.enum(['draft', 'published']).default('published'),
+  status: contentStatusSchema.default('published'),
   sortOrder: z.number().int().min(0).max(9999).default(10),
 });
 
@@ -177,7 +179,7 @@ export const blogPostSchema = z.object({
   seoTitle: z.string().trim().max(160).default(''),
   seoDescription: z.string().trim().max(320).default(''),
   isFeatured: z.boolean().default(false),
-  status: z.enum(['draft', 'published']).default('draft'),
+  status: contentStatusSchema.default('draft'),
   publishedAt: z.string().trim().max(40).default(''),
 });
 

@@ -21,6 +21,7 @@ import {
   communityActivitySchema,
   blogCategorySchema,
   blogPostSchema,
+  contentStatusSchema,
 } from './src/shared/validation.ts';
 import {
   AdminAuthManager,
@@ -29,7 +30,8 @@ import {
   isSameOriginRequest,
   type SessionRequest,
 } from './server/auth.ts';
-import { PortfolioStore, type ManagedCollectionName } from './server/store.ts';
+import { PortfolioStore, ConflictError, type ManagedCollectionName } from './server/store.ts';
+import { syncBus } from './server/syncBus.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -296,11 +298,27 @@ async function startServer() {
     message: { error: 'Upload rate limit reached. Please try again shortly.' },
   });
 
+  // Real-time Server-Sent Events stream (registered BEFORE rateLimit so long-lived streams aren't throttled)
+  app.get('/api/portfolio/stream', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof res.flushHeaders === 'function') {
+      res.flushHeaders();
+    }
+    const meta = store.getMeta();
+    const detach = syncBus.addClient(res, meta);
+    req.on('close', detach);
+    res.on('close', detach);
+  });
+
   app.use('/api/', apiLimiter);
 
   // Health endpoint
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, timestamp: new Date().toISOString() });
+    const meta = store.getMeta();
+    res.json({ ok: true, version: meta.version, timestamp: new Date().toISOString() });
   });
 
   // --- Password-Only Admin Authentication Routes ---
@@ -400,8 +418,7 @@ async function startServer() {
     if (authManager.isEnvHashInvalid()) {
       console.warn('ADMIN_PASSWORD_HASH is set but is not a valid bcrypt or scrypt hash.');
       res.status(500).json({
-        error:
-          'The ADMIN_PASSWORD_HASH server secret is not a valid bcrypt or scrypt hash. Update it in Settings → Secrets with a valid hash (or remove it to use your saved password).',
+        error: 'Unable to complete sign-in right now. Please check server password configuration.',
         code: 'ENV_HASH_INVALID',
       });
       return;
@@ -508,8 +525,21 @@ async function startServer() {
 
   // --- Public Portfolio & Contact Routes ---
 
-  app.get('/api/portfolio', (_req, res) => {
-    res.json(store.getPublicPortfolio());
+  app.get('/api/portfolio/version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(store.getMeta());
+  });
+
+  app.get('/api/portfolio', (req, res) => {
+    const { json, etag, version } = store.getPublicPortfolioPayload();
+    res.setHeader('ETag', etag);
+    res.setHeader('X-Portfolio-Version', String(version));
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+    if (req.headers['if-none-match'] === etag) {
+      res.status(304).end();
+      return;
+    }
+    res.type('application/json').send(json);
   });
 
   app.post('/api/contact', contactLimiter, (req, res) => {
@@ -606,12 +636,20 @@ async function startServer() {
       return;
     }
     const label = String(req.body?.label || name).slice(0, 160);
-    const created = store.createContent(
-      name as Exclude<ManagedCollectionName, 'auditLogs' | 'contactMessages' | 'notifications' | 'mediaFiles'>,
-      parsed.data as Record<string, unknown>,
-      label,
-    );
-    res.status(201).json(created);
+    try {
+      const created = store.createContent(
+        name as Exclude<ManagedCollectionName, 'auditLogs' | 'contactMessages' | 'notifications' | 'mediaFiles'>,
+        parsed.data as Record<string, unknown>,
+        label,
+      );
+      res.status(201).json(created);
+    } catch (err) {
+      if (err instanceof ConflictError) {
+        res.status(409).json({ error: err.message, code: 'DUPLICATE_RECORD' });
+        return;
+      }
+      throw err;
+    }
   });
 
   app.put('/api/admin/collections/:name/:id', authManager.requireAdminSession, csrfGuard, (req, res) => {
@@ -628,11 +666,46 @@ async function startServer() {
       return;
     }
     const label = String(req.body?.label || id).slice(0, 160);
+    try {
+      const updated = store.updateContent(
+        name as Exclude<ManagedCollectionName, 'auditLogs' | 'contactMessages' | 'notifications' | 'mediaFiles'>,
+        id,
+        parsed.data as Record<string, unknown>,
+        label,
+      );
+      if (!updated) {
+        res.status(404).json({ error: 'Record not found.' });
+        return;
+      }
+      res.json(updated);
+    } catch (err) {
+      if (err instanceof ConflictError) {
+        res.status(409).json({ error: err.message, code: 'DUPLICATE_RECORD' });
+        return;
+      }
+      throw err;
+    }
+  });
+
+  app.patch('/api/admin/collections/:name/:id/status', authManager.requireAdminSession, csrfGuard, (req, res) => {
+    const name = String(req.params.name);
+    const id = String(req.params.id);
+    if (!CONTENT_SCHEMA_MAP[name] || name === 'blogCategories' || !isSafeRecordId(id)) {
+      res.status(400).json({ error: 'Status updates are not supported for this resource.' });
+      return;
+    }
+    const parsedStatus = contentStatusSchema.safeParse(req.body?.status);
+    if (!parsedStatus.success) {
+      res.status(400).json({ error: 'Invalid publishing status.' });
+      return;
+    }
+    const label = String(req.body?.label || `${id} → ${parsedStatus.data}`).slice(0, 160);
     const updated = store.updateContent(
       name as Exclude<ManagedCollectionName, 'auditLogs' | 'contactMessages' | 'notifications' | 'mediaFiles'>,
       id,
-      parsed.data as Record<string, unknown>,
+      { status: parsedStatus.data },
       label,
+      true,
     );
     if (!updated) {
       res.status(404).json({ error: 'Record not found.' });
@@ -705,6 +778,11 @@ async function startServer() {
       return;
     }
     res.json(updated);
+  });
+
+  app.post('/api/admin/media/cleanup', authManager.requireAdminSession, csrfGuard, (_req, res) => {
+    const result = store.cleanupOrphanedMedia(UPLOAD_DIR, safeResolveUpload);
+    res.json({ ok: true, ...result });
   });
 
   app.post('/api/admin/media/external', authManager.requireAdminSession, csrfGuard, (req, res) => {
@@ -845,6 +923,7 @@ async function startServer() {
   // Dynamic sitemap.xml
   app.get('/sitemap.xml', (req, res) => {
     const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+    const blogRoutes = store.getPublishedBlogSlugs().map((slug) => `/blog/${slug}`);
     const routes = [
       '/',
       '/about',
@@ -855,16 +934,18 @@ async function startServer() {
       '/community',
       '/blog',
       '/contact',
+      ...blogRoutes,
     ];
     const lastmod = new Date().toISOString().split('T')[0];
     const urls = routes
       .map(
         (route) =>
-          `  <url>\n    <loc>${baseUrl}${route}</loc>\n    <lastmod>${lastmod}</lastmod>\n    <changefreq>${route === '/' || route === '/blog' ? 'weekly' : 'monthly'}</changefreq>\n    <priority>${route === '/' ? '1.0' : '0.8'}</priority>\n  </url>`,
+          `  <url>\n    <loc>${baseUrl}${route}</loc>\n    <lastmod>${lastmod}</lastmod>\n    <changefreq>${route === '/' || route.startsWith('/blog') ? 'weekly' : 'monthly'}</changefreq>\n    <priority>${route === '/' ? '1.0' : '0.8'}</priority>\n  </url>`,
       )
       .join('\n');
 
     res
+      .setHeader('Cache-Control', 'no-cache, must-revalidate')
       .type('application/xml')
       .send(
         `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>`,

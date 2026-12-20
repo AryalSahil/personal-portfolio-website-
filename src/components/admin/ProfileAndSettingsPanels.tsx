@@ -1,10 +1,11 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Save, ExternalLink } from 'lucide-react';
+import { useEffect, useState, type FormEvent, type ChangeEvent } from 'react';
+import { Save, ExternalLink, Upload } from 'lucide-react';
 import {
   fetchAdminProfile,
   saveAdminProfile,
   fetchAdminSettings,
   saveAdminSettings,
+  uploadMediaFile,
 } from '../../lib/dataService.ts';
 import { profileSchema, websiteSettingsSchema } from '../../shared/validation.ts';
 import type { Profile, WebsiteSettings } from '../../shared/types.ts';
@@ -25,8 +26,27 @@ export function ProfileManagerPanel({
   const [rolesText, setRolesText] = useState('');
   const [interestsText, setInterestsText] = useState('');
   const [saving, setSaving] = useState(false);
+  const [uploadingField, setUploadingField] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  const handleProfileUpload = async (field: 'avatarUrl' | 'heroImageUrl', e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !form) return;
+    setErr(null);
+    setMsg(null);
+    setUploadingField(field);
+    try {
+      const saved = await uploadMediaFile(file, 'profile', form.fullName || file.name, actor);
+      setForm((prev) => (prev ? { ...prev, [field]: saved.url } : prev));
+      setMsg('Image uploaded. Click Save Changes to publish it live.');
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Image upload failed.');
+    } finally {
+      setUploadingField(null);
+    }
+  };
 
   useEffect(() => {
     void fetchAdminProfile()
@@ -126,10 +146,28 @@ export function ProfileManagerPanel({
             </Field>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Field label="Profile Avatar URL">
-                <input className={inputClass} value={form.avatarUrl} onChange={(e) => setForm({ ...form, avatarUrl: e.target.value })} disabled={!canWrite} />
+                <div className="flex items-center gap-2">
+                  <input className={inputClass} value={form.avatarUrl} onChange={(e) => setForm({ ...form, avatarUrl: e.target.value })} disabled={!canWrite} />
+                  {canWrite && (
+                    <label className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{uploadingField === 'avatarUrl' ? '...' : 'Upload'}</span>
+                      <input type="file" accept=".jpg,.jpeg,.png,.webp,.gif" className="hidden" disabled={uploadingField === 'avatarUrl'} onChange={(e) => void handleProfileUpload('avatarUrl', e)} />
+                    </label>
+                  )}
+                </div>
               </Field>
               <Field label="Hero Image URL">
-                <input className={inputClass} value={form.heroImageUrl} onChange={(e) => setForm({ ...form, heroImageUrl: e.target.value })} disabled={!canWrite} />
+                <div className="flex items-center gap-2">
+                  <input className={inputClass} value={form.heroImageUrl} onChange={(e) => setForm({ ...form, heroImageUrl: e.target.value })} disabled={!canWrite} />
+                  {canWrite && (
+                    <label className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{uploadingField === 'heroImageUrl' ? '...' : 'Upload'}</span>
+                      <input type="file" accept=".jpg,.jpeg,.png,.webp,.gif" className="hidden" disabled={uploadingField === 'heroImageUrl'} onChange={(e) => void handleProfileUpload('heroImageUrl', e)} />
+                    </label>
+                  )}
+                </div>
               </Field>
             </div>
             <Field label="Resume / CV URL">
@@ -206,8 +244,27 @@ export function SettingsAndSeoPanel({
 }) {
   const [form, setForm] = useState<WebsiteSettings | null>(null);
   const [saving, setSaving] = useState(false);
+  const [uploadingOg, setUploadingOg] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  const handleOgUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !form) return;
+    setErr(null);
+    setMsg(null);
+    setUploadingOg(true);
+    try {
+      const saved = await uploadMediaFile(file, 'general', form.siteTitle || file.name, actor);
+      setForm((prev) => (prev ? { ...prev, ogImageUrl: saved.url } : prev));
+      setMsg('Share image uploaded. Click Save Settings to publish it live.');
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Image upload failed.');
+    } finally {
+      setUploadingOg(false);
+    }
+  };
 
   useEffect(() => {
     void fetchAdminSettings()
@@ -279,7 +336,16 @@ export function SettingsAndSeoPanel({
               <textarea rows={3} className={inputClass} value={form.metaDescription} onChange={(e) => setForm({ ...form, metaDescription: e.target.value })} disabled={!canWrite} />
             </Field>
             <Field label="Open Graph Share Image URL">
-              <input className={inputClass} value={form.ogImageUrl} onChange={(e) => setForm({ ...form, ogImageUrl: e.target.value })} disabled={!canWrite} />
+              <div className="flex items-center gap-2">
+                <input className={inputClass} value={form.ogImageUrl} onChange={(e) => setForm({ ...form, ogImageUrl: e.target.value })} disabled={!canWrite} />
+                {canWrite && (
+                  <label className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploadingOg ? '...' : 'Upload'}</span>
+                    <input type="file" accept=".jpg,.jpeg,.png,.webp,.gif" className="hidden" disabled={uploadingOg} onChange={(e) => void handleOgUpload(e)} />
+                  </label>
+                )}
+              </div>
             </Field>
             <Field label="Canonical Site URL">
               <input className={inputClass} value={form.canonicalUrl} onChange={(e) => setForm({ ...form, canonicalUrl: e.target.value })} placeholder="https://aryalsahil.dev" disabled={!canWrite} />

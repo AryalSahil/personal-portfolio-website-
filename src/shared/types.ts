@@ -1,5 +1,5 @@
 export type AdminRole = 'super_admin' | 'editor' | 'viewer';
-export type ContentStatus = 'draft' | 'published';
+export type ContentStatus = 'draft' | 'published' | 'unpublished' | 'archived';
 export type RoleType = 'ambassador' | 'community' | 'volunteer' | 'education' | 'engineering';
 export type SkillCategory = 'languages' | 'frontend' | 'backend' | 'databases' | 'cloud' | 'tools';
 export type SkillProficiency = 'core' | 'proficient' | 'familiar';

@@ -1,11 +1,14 @@
-import { useEffect, useState, useMemo, useCallback, type FormEvent } from 'react';
-import { Plus, Search, Pencil, Trash2, Star, Eye, EyeOff } from 'lucide-react';
+import { useEffect, useState, useMemo, useCallback, type FormEvent, type ChangeEvent } from 'react';
+import { Plus, Search, Pencil, Trash2, Star, Eye, EyeOff, Archive, Upload } from 'lucide-react';
 import {
   fetchAdminCollection,
   createContentDoc,
   updateContentDoc,
+  updateContentStatus,
   deleteContentDoc,
+  uploadMediaFile,
 } from '../../lib/dataService.ts';
+import { subscribePortfolioSync } from '../../lib/liveSync.ts';
 import {
   experienceSchema,
   projectSchema,
@@ -16,7 +19,7 @@ import {
   blogCategorySchema,
   toSlug,
 } from '../../shared/validation.ts';
-import type { ContentStatus } from '../../shared/types.ts';
+import type { ContentStatus, MediaCategory } from '../../shared/types.ts';
 import { AdminModal, Field, inputClass, PaginationBar, StatusText } from './AdminFormPrimitives.tsx';
 
 export type CrudModuleKey =
@@ -83,7 +86,7 @@ export const CRUD_MODULES: Record<CrudModuleKey, ModuleConfig> = {
       { name: 'description', label: 'Description', type: 'textarea', required: true },
       { name: 'highlights', label: 'Highlights (one per line, max 8)', type: 'lines' },
       { name: 'verificationUrl', label: 'Verification URL', type: 'text' },
-      { name: 'status', label: 'Status', type: 'select', options: ['published', 'draft'] },
+      { name: 'status', label: 'Status', type: 'select', options: ['published', 'draft', 'unpublished', 'archived'] },
       { name: 'sortOrder', label: 'Sort Order', type: 'number' },
       { name: 'isFeatured', label: 'Feature on homepage', type: 'checkbox' },
     ],
@@ -119,7 +122,7 @@ export const CRUD_MODULES: Record<CrudModuleKey, ModuleConfig> = {
       { name: 'galleryUrls', label: 'Gallery Screenshot URLs (one per line, max 6)', type: 'lines' },
       { name: 'githubUrl', label: 'GitHub Repository URL', type: 'text' },
       { name: 'liveUrl', label: 'Live Demo URL', type: 'text' },
-      { name: 'status', label: 'Status', type: 'select', options: ['published', 'draft'] },
+      { name: 'status', label: 'Status', type: 'select', options: ['published', 'draft', 'unpublished', 'archived'] },
       { name: 'sortOrder', label: 'Sort Order', type: 'number' },
       { name: 'isFeatured', label: 'Feature on homepage', type: 'checkbox' },
     ],
@@ -154,7 +157,7 @@ export const CRUD_MODULES: Record<CrudModuleKey, ModuleConfig> = {
       { name: 'credentialUrl', label: 'Verification URL', type: 'text' },
       { name: 'mediaUrl', label: 'Certificate Image or PDF URL', type: 'text' },
       { name: 'mediaType', label: 'Media Type', type: 'select', options: ['image', 'pdf'] },
-      { name: 'status', label: 'Status', type: 'select', options: ['published', 'draft'] },
+      { name: 'status', label: 'Status', type: 'select', options: ['published', 'draft', 'unpublished', 'archived'] },
       { name: 'sortOrder', label: 'Sort Order', type: 'number' },
       { name: 'isFeatured', label: 'Featured', type: 'checkbox' },
     ],
@@ -182,7 +185,7 @@ export const CRUD_MODULES: Record<CrudModuleKey, ModuleConfig> = {
       { name: 'category', label: 'Category', type: 'select', options: ['languages', 'frontend', 'backend', 'databases', 'cloud', 'tools'] },
       { name: 'proficiency', label: 'Level', type: 'select', options: ['core', 'proficient', 'familiar'] },
       { name: 'description', label: 'Short Note', type: 'text' },
-      { name: 'status', label: 'Status', type: 'select', options: ['published', 'draft'] },
+      { name: 'status', label: 'Status', type: 'select', options: ['published', 'draft', 'unpublished', 'archived'] },
       { name: 'sortOrder', label: 'Sort Order', type: 'number' },
     ],
     validate: (raw) => {
@@ -210,7 +213,7 @@ export const CRUD_MODULES: Record<CrudModuleKey, ModuleConfig> = {
       { name: 'impactNote', label: 'Impact Note', type: 'text' },
       { name: 'coverImageUrl', label: 'Cover Image URL', type: 'text' },
       { name: 'externalUrl', label: 'External Link', type: 'text' },
-      { name: 'status', label: 'Status', type: 'select', options: ['published', 'draft'] },
+      { name: 'status', label: 'Status', type: 'select', options: ['published', 'draft', 'unpublished', 'archived'] },
       { name: 'sortOrder', label: 'Sort Order', type: 'number' },
       { name: 'isFeatured', label: 'Featured', type: 'checkbox' },
     ],
@@ -245,7 +248,7 @@ export const CRUD_MODULES: Record<CrudModuleKey, ModuleConfig> = {
       { name: 'publishedAt', label: 'Publication Date (YYYY-MM-DD)', type: 'text' },
       { name: 'seoTitle', label: 'SEO Title (optional)', type: 'text' },
       { name: 'seoDescription', label: 'SEO Description (optional)', type: 'textarea' },
-      { name: 'status', label: 'Status', type: 'select', options: ['published', 'draft'] },
+      { name: 'status', label: 'Status', type: 'select', options: ['published', 'draft', 'unpublished', 'archived'] },
       { name: 'isFeatured', label: 'Featured article', type: 'checkbox' },
     ],
     validate: (raw) => {
@@ -302,9 +305,18 @@ export function ContentCrudPanel({
   const [page, setPage] = useState(1);
   const [editing, setEditing] = useState<{ id: string | null; values: Record<string, unknown> } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [uploadingField, setUploadingField] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
   const pageSize = 8;
+
+  const notifySuccess = useCallback((text: string) => {
+    setSuccessMsg(text);
+    window.setTimeout(() => {
+      setSuccessMsg((prev) => (prev === text ? null : prev));
+    }, 4500);
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -323,8 +335,18 @@ export function ContentCrudPanel({
     setSearch('');
     setStatusFilter('all');
     setPage(1);
+    setSuccessMsg(null);
     void load();
-  }, [load]);
+    const unsub = subscribePortfolioSync({
+      includeAdminOnly: true,
+      onSync: (evt) => {
+        if (evt.module === 'all' || evt.module === cfg.collection || evt.module === 'system') {
+          void load();
+        }
+      },
+    });
+    return () => unsub();
+  }, [load, cfg.collection]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -377,6 +399,11 @@ export function ContentCrudPanel({
         await createContentDoc(cfg.collection, validated.data, actor, label);
       }
       setEditing(null);
+      notifySuccess(
+        editing.id
+          ? `${cfg.singular} updated and synchronized.`
+          : `${cfg.singular} created and synchronized.`,
+      );
       onPortfolioChanged();
       await load();
     } catch (err) {
@@ -386,11 +413,12 @@ export function ContentCrudPanel({
     }
   };
 
-  const toggleStatus = async (row: Record<string, unknown> & { id: string }) => {
+  const setRowStatus = async (row: Record<string, unknown> & { id: string }, next: ContentStatus) => {
     if (!canWrite) return;
-    const next = row.status === 'published' ? 'draft' : 'published';
+    setError(null);
     try {
-      await updateContentDoc(cfg.collection, row.id, { status: next }, actor, `${String(row[cfg.primaryField])} → ${next}`);
+      await updateContentStatus(cfg.collection, row.id, next, `${String(row[cfg.primaryField])} → ${next}`);
+      notifySuccess(`"${String(row[cfg.primaryField])}" marked as ${next}.`);
       onPortfolioChanged();
       await load();
     } catch (err) {
@@ -401,8 +429,10 @@ export function ContentCrudPanel({
   const toggleFeatured = async (row: Record<string, unknown> & { id: string }) => {
     if (!canWrite) return;
     const next = !row.isFeatured;
+    setError(null);
     try {
       await updateContentDoc(cfg.collection, row.id, { isFeatured: next }, actor, `${String(row[cfg.primaryField])} featured=${next}`);
+      notifySuccess(next ? 'Marked as featured.' : 'Removed from featured.');
       onPortfolioChanged();
       await load();
     } catch (err) {
@@ -412,12 +442,43 @@ export function ContentCrudPanel({
 
   const handleDelete = async (row: Record<string, unknown> & { id: string }) => {
     if (!canWrite) return;
+    setError(null);
     try {
       await deleteContentDoc(cfg.collection, row.id, actor, String(row[cfg.primaryField] || row.id));
+      notifySuccess(`${cfg.singular} deleted and removed from the public site.`);
       onPortfolioChanged();
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Delete failed.');
+    }
+  };
+
+  const handleInlineUpload = async (fieldName: string, e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !editing) return;
+    setModalError(null);
+    setUploadingField(fieldName);
+    const catMap: Record<string, MediaCategory> = {
+      projects: 'project',
+      certifications: 'certificate',
+      blogPosts: 'blog',
+      communityActivities: 'general',
+    };
+    try {
+      const saved = await uploadMediaFile(
+        file,
+        catMap[cfg.collection] || 'general',
+        String(editing.values[cfg.primaryField] || file.name),
+        actor,
+      );
+      setEditing((prev) =>
+        prev ? { ...prev, values: { ...prev.values, [fieldName]: saved.url } } : prev,
+      );
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Image upload failed.');
+    } finally {
+      setUploadingField(null);
     }
   };
 
@@ -440,6 +501,15 @@ export function ContentCrudPanel({
         )}
       </div>
 
+      {successMsg && (
+        <div
+          role="status"
+          className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300"
+        >
+          {successMsg}
+        </div>
+      )}
+
       {error && (
         <div className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-sm text-red-700 dark:text-red-300">
           {error}
@@ -459,13 +529,13 @@ export function ContentCrudPanel({
         </label>
 
         {cfg.hasStatus && (
-          <div className="flex items-center gap-1 p-1 bg-slate-200/60 dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 w-fit">
-            {(['all', 'published', 'draft'] as const).map((st) => (
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/60 dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 w-fit">
+            {(['all', 'published', 'draft', 'unpublished', 'archived'] as const).map((st) => (
               <button
                 key={st}
                 type="button"
                 onClick={() => { setStatusFilter(st); setPage(1); }}
-                className={`px-3 py-1 text-xs font-medium rounded-md capitalize cursor-pointer ${
+                className={`px-2.5 py-1 text-xs font-medium rounded-md capitalize cursor-pointer ${
                   statusFilter === st
                     ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
                     : 'text-slate-600 dark:text-slate-400'
@@ -532,14 +602,28 @@ export function ContentCrudPanel({
                           </button>
                         )}
                         {canWrite && cfg.hasStatus && (
-                          <button
-                            type="button"
-                            onClick={() => toggleStatus(row)}
-                            title={row.status === 'published' ? 'Unpublish' : 'Publish'}
-                            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                          >
-                            {row.status === 'published' ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRowStatus(row, row.status === 'published' ? 'unpublished' : 'published')
+                              }
+                              title={row.status === 'published' ? 'Unpublish' : 'Publish'}
+                              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              {row.status === 'published' ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            </button>
+                            {row.status !== 'archived' && (
+                              <button
+                                type="button"
+                                onClick={() => setRowStatus(row, 'archived')}
+                                title="Archive"
+                                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                <Archive className="w-4 h-4" />
+                              </button>
+                            )}
+                          </>
                         )}
                         <button
                           type="button"
@@ -628,23 +712,39 @@ export function ContentCrudPanel({
                   </Field>
                 );
               }
+              const supportsUpload = field.name === 'coverImageUrl' || field.name === 'mediaUrl';
               return (
                 <Field key={field.name} label={field.label} hint={field.hint}>
-                  <input
-                    type={field.type === 'number' ? 'number' : 'text'}
-                    className={inputClass}
-                    value={String(val ?? '')}
-                    disabled={!canWrite}
-                    onChange={(e) =>
-                      setEditing({
-                        ...editing,
-                        values: {
-                          ...editing.values,
-                          [field.name]: field.type === 'number' ? Number(e.target.value) : e.target.value,
-                        },
-                      })
-                    }
-                  />
+                  <div className={supportsUpload && canWrite ? 'flex items-center gap-2' : ''}>
+                    <input
+                      type={field.type === 'number' ? 'number' : 'text'}
+                      className={inputClass}
+                      value={String(val ?? '')}
+                      disabled={!canWrite}
+                      onChange={(e) =>
+                        setEditing({
+                          ...editing,
+                          values: {
+                            ...editing.values,
+                            [field.name]: field.type === 'number' ? Number(e.target.value) : e.target.value,
+                          },
+                        })
+                      }
+                    />
+                    {supportsUpload && canWrite && (
+                      <label className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{uploadingField === field.name ? 'Uploading...' : 'Upload'}</span>
+                        <input
+                          type="file"
+                          accept={field.name === 'mediaUrl' ? '.jpg,.jpeg,.png,.webp,.gif,.pdf' : '.jpg,.jpeg,.png,.webp,.gif'}
+                          className="hidden"
+                          disabled={uploadingField === field.name}
+                          onChange={(e) => void handleInlineUpload(field.name, e)}
+                        />
+                      </label>
+                    )}
+                  </div>
                 </Field>
               );
             })}

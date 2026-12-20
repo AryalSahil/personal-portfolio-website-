@@ -65,11 +65,13 @@ export function StatusText({ status }: { status: string }) {
   const color =
     status === 'published' || status === 'replied' || status === 'active'
       ? 'text-emerald-700 dark:text-emerald-400'
-      : status === 'new' || status === 'warning'
+      : status === 'unpublished' || status === 'new' || status === 'warning'
         ? 'text-amber-700 dark:text-amber-400'
-        : status === 'error'
-          ? 'text-red-700 dark:text-red-400'
-          : 'text-slate-500 dark:text-slate-400';
+        : status === 'archived'
+          ? 'text-slate-500 dark:text-slate-400 line-through decoration-slate-400/60'
+          : status === 'error'
+            ? 'text-red-700 dark:text-red-400'
+            : 'text-blue-700 dark:text-blue-400';
 
   return <span className={`text-xs font-medium capitalize ${color}`}>{status}</span>;
 }

@@ -7,6 +7,7 @@ import {
   uploadMediaFile,
   addExternalMediaLink,
   deleteMediaRecord,
+  cleanupOrphanedMedia,
   markNotificationRead,
   formatDateTime,
 } from '../../lib/dataService.ts';
@@ -247,21 +248,51 @@ export function MediaLibraryPanel({
     }
   };
 
+  const handleCleanup = async () => {
+    if (!canWrite) return;
+    setErr(null);
+    try {
+      const res = await cleanupOrphanedMedia();
+      setErr(null);
+      await load();
+      alertMsg(
+        res.removedFiles > 0 || res.removedRecords > 0
+          ? `Removed ${res.removedFiles} unused file(s) and ${res.removedRecords} record(s).`
+          : 'All stored media files are currently referenced.',
+      );
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Cleanup failed.');
+    }
+  };
+
+  const [notice, setNotice] = useState<string | null>(null);
+  const alertMsg = (text: string) => {
+    setNotice(text);
+    window.setTimeout(() => setNotice((prev) => (prev === text ? null : prev)), 4500);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">Media Library</h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400">Validated JPG, PNG, WEBP, GIF, and PDF uploads stored outside Firestore with metadata tracking.</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400">Validated JPG, PNG, WEBP, GIF, and PDF uploads stored on the server with metadata tracking.</p>
         </div>
         {canWrite && (
-          <button type="button" onClick={() => setShowLinkModal(true)} className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 inline-flex items-center gap-1.5 cursor-pointer shrink-0">
-            <LinkIcon className="w-3.5 h-3.5" />
-            <span>Register URL</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button type="button" onClick={() => void handleCleanup()} className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 inline-flex items-center gap-1.5 cursor-pointer">
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clean Unused</span>
+            </button>
+            <button type="button" onClick={() => setShowLinkModal(true)} className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 inline-flex items-center gap-1.5 cursor-pointer">
+              <LinkIcon className="w-3.5 h-3.5" />
+              <span>Register URL</span>
+            </button>
+          </div>
         )}
       </div>
 
+      {notice && <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300">{notice}</div>}
       {err && <div className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-sm text-red-700 dark:text-red-300">{err}</div>}
 
       {canWrite && (
