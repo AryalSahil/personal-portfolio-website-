@@ -22,7 +22,17 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 const UPLOAD_DIR = path.resolve(__dirname, process.env.UPLOAD_DIR || 'uploads');
 const MAX_UPLOAD_MB = Math.min(Math.max(Number(process.env.MAX_UPLOAD_MB || 5), 1), 10);
 const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
-const PRIMARY_ADMIN_EMAIL = 'sahil265064@gmail.com';
+const PRIMARY_ADMIN_EMAIL = (process.env.PRIMARY_ADMIN_EMAIL || 'sahil265064@gmail.com')
+  .trim()
+  .toLowerCase();
+
+function normalizeEmail(email: string | undefined | null): string {
+  return (email || '').trim().toLowerCase();
+}
+
+function isPrimaryOwnerToken(decoded: DecodedIdToken): boolean {
+  return Boolean(decoded.email_verified) && normalizeEmail(decoded.email) === PRIMARY_ADMIN_EMAIL;
+}
 
 if (!fs.existsSync(UPLOAD_DIR)) {
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -100,30 +110,49 @@ function getAllowedOrigins(): Set<string> {
 async function requireVerifiedUser(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Authentication required' });
+    res.status(401).json({ error: 'Authentication required.', code: 'TOKEN_MISSING' });
     return;
   }
   const token = authHeader.slice('Bearer '.length).trim();
   if (!token) {
-    res.status(401).json({ error: 'Missing bearer token' });
+    res.status(401).json({ error: 'Authentication token is missing.', code: 'TOKEN_MISSING' });
     return;
   }
   try {
     const decoded = await adminAuth.verifyIdToken(token);
     if (!decoded.email_verified) {
-      res.status(403).json({ error: 'Email verification required' });
+      res.status(403).json({
+        error: 'Please verify your email address before signing in to the admin dashboard.',
+        code: 'EMAIL_UNVERIFIED',
+      });
       return;
     }
     req.authUser = decoded;
     next();
-  } catch {
-    res.status(401).json({ error: 'Invalid or expired authentication token' });
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
+    console.warn('Firebase token verification failed:', code || 'unknown');
+    if (code === 'auth/id-token-expired') {
+      res.status(401).json({
+        error: 'Your session has expired. Please sign in again.',
+        code: 'TOKEN_EXPIRED',
+      });
+      return;
+    }
+    res.status(401).json({
+      error: 'Unable to verify your authentication session. Please sign in again.',
+      code: 'TOKEN_INVALID',
+    });
   }
 }
 
 function requirePrimaryAdmin(req: AuthRequest, res: Response, next: NextFunction): void {
-  if (!req.authUser || !req.authUser.email_verified || req.authUser.email !== PRIMARY_ADMIN_EMAIL) {
-    res.status(403).json({ error: 'Administrator privileges required for media storage operations.' });
+  if (!req.authUser || !isPrimaryOwnerToken(req.authUser)) {
+    res.status(403).json({
+      error: 'Super Admin privileges are required for this action.',
+      code: 'FORBIDDEN',
+    });
     return;
   }
   next();
@@ -152,34 +181,50 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Security headers compatible with embedded preview iframes
+  // Security headers compatible with Google Sign-In popups and preview iframes
   app.use(
     helmet({
       contentSecurityPolicy: false,
       crossOriginEmbedderPolicy: false,
+      crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
       crossOriginResourcePolicy: { policy: 'cross-origin' },
       frameguard: false,
     }),
   );
 
-  // Explicit CORS configuration (never wildcard with credentials)
+  // Explicit CORS configuration allowing same-host, preview domains, and configured origins
   const allowedOrigins = getAllowedOrigins();
   app.use(
-    cors({
-      origin(origin, callback) {
-        if (!origin) return callback(null, true);
-        const isAllowed =
-          allowedOrigins.has(origin) ||
-          origin.endsWith('.run.app') ||
-          origin.endsWith('.aistudio.google.com');
-        if (isAllowed) {
-          return callback(null, true);
-        }
+    cors((req, callback) => {
+      const origin = req.headers.origin;
+      if (!origin) {
+        return callback(null, { origin: false });
+      }
+      const host = req.headers['x-forwarded-host'] || req.headers.host || '';
+      const hostStr = Array.isArray(host) ? host[0] : host;
+      let originHost = '';
+      try {
+        originHost = new URL(origin).host;
+      } catch {
         return callback(new Error('Origin not allowed by CORS'));
-      },
-      credentials: false,
-      methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
+      }
+
+      const isAllowed =
+        originHost === hostStr ||
+        allowedOrigins.has(origin) ||
+        origin.endsWith('.run.app') ||
+        origin.endsWith('.aistudio.google.com') ||
+        origin.endsWith('.googleusercontent.com');
+
+      if (isAllowed) {
+        return callback(null, {
+          origin: true,
+          credentials: false,
+          methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+          allowedHeaders: ['Content-Type', 'Authorization'],
+        });
+      }
+      return callback(new Error('Origin not allowed by CORS'));
     }),
   );
 
@@ -188,7 +233,7 @@ async function startServer() {
   // Rate limiters
   const apiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 180,
+    max: 300,
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Too many requests. Please try again later.' },
@@ -217,15 +262,31 @@ async function startServer() {
     res.json({ ok: true, timestamp: new Date().toISOString() });
   });
 
-  // Server-side Firebase ID token verification endpoint
+  // Server-side Firebase ID token verification and RBAC role resolution
   app.post('/api/auth/verify', requireVerifiedUser, (req: AuthRequest, res) => {
     const user = req.authUser!;
-    const isPrimaryOwner = user.email === PRIMARY_ADMIN_EMAIL && Boolean(user.email_verified);
+    const email = normalizeEmail(user.email);
+    const isPrimaryOwner = isPrimaryOwnerToken(user);
+
     res.json({
       verified: true,
       uid: user.uid,
-      email: user.email || '',
+      email,
+      displayName: typeof user.name === 'string' && user.name.trim() ? user.name.trim() : 'Aryal Sahil',
       isPrimaryOwner,
+      role: isPrimaryOwner ? 'super_admin' : null,
+      isAuthorized: isPrimaryOwner,
+    });
+  });
+
+  // Protected admin verification check endpoint
+  app.get('/api/admin/status', requireVerifiedUser, requirePrimaryAdmin, (req: AuthRequest, res) => {
+    const user = req.authUser!;
+    res.json({
+      ok: true,
+      uid: user.uid,
+      email: normalizeEmail(user.email),
+      role: 'super_admin',
     });
   });
 
@@ -241,19 +302,16 @@ async function startServer() {
 
     const { website, elapsedMs, message } = parsed.data;
 
-    // Honeypot triggered
     if (website && website.trim().length > 0) {
       res.status(400).json({ error: 'Submission rejected by spam filter.' });
       return;
     }
 
-    // Too fast (< 1.5s from render to submit)
     if (typeof elapsedMs === 'number' && elapsedMs < 1500) {
       res.status(400).json({ error: 'Please take a moment before submitting your message.' });
       return;
     }
 
-    // Simple link-spam heuristic
     const urlMatches = message.match(/https?:\/\//gi) || [];
     if (urlMatches.length > 5) {
       res.status(400).json({ error: 'Message contains too many links.' });
@@ -271,7 +329,7 @@ async function startServer() {
     });
   });
 
-  // Validated file upload endpoint (stores binary outside Firestore)
+  // Validated file upload endpoint (Super Admin only)
   app.post(
     '/api/media/upload',
     uploadLimiter,
@@ -346,7 +404,7 @@ async function startServer() {
     res.sendFile(filePath);
   });
 
-  // Delete uploaded file (verified admin token required)
+  // Delete uploaded file (Super Admin only)
   app.delete('/api/media/file/:filename', requireVerifiedUser, requirePrimaryAdmin, (req: AuthRequest, res) => {
     const filename = String(req.params.filename || '');
     const filePath = safeResolveUpload(filename);

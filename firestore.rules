@@ -25,7 +25,7 @@ service cloud.firestore {
     }
 
     function isOwnerEmail() {
-      return isSignedIn() && request.auth.token.email == 'sahil265064@gmail.com';
+      return isSignedIn() && request.auth.token.email.lower() == 'sahil265064@gmail.com';
     }
 
     function adminDocExists() {

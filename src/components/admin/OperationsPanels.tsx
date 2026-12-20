@@ -604,29 +604,40 @@ export function AdminUsersPanel({
       {err && <div className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-sm text-red-700 dark:text-red-300">{err}</div>}
 
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800">
-        <div className="p-5 flex items-center justify-between gap-4">
-          <div>
-            <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">Aryal Sahil (Owner)</p>
-            <p className="text-xs text-slate-500">sahil265064@gmail.com · super_admin</p>
-          </div>
-          <StatusText status="active" />
-        </div>
-        {admins.map((a) => (
-          <div key={a.uid} className="p-5 flex items-center justify-between gap-4">
+        {admins.length === 0 ? (
+          <div className="p-5 flex items-center justify-between gap-4">
             <div>
-              <p className="text-sm font-medium text-slate-900 dark:text-slate-100">{a.displayName}</p>
-              <p className="text-xs font-mono text-slate-500">{a.email} · {a.role} · {a.uid}</p>
+              <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">Primary Super Admin</p>
+              <p className="text-xs text-slate-500">{actor.email} · super_admin</p>
             </div>
-            <div className="flex items-center gap-3">
-              <StatusText status={a.active ? 'active' : 'inactive'} />
-              {isSuperAdmin && a.uid !== actor.uid && (
-                <button type="button" onClick={() => deleteAdminUser(a.uid, a.email, actor).then(load)} className="p-1.5 rounded text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer">
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              )}
-            </div>
+            <StatusText status="active" />
           </div>
-        ))}
+        ) : (
+          admins.map((a) => (
+            <div key={a.uid} className="p-5 flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                  {a.displayName} {a.uid === actor.uid ? '(You)' : ''}
+                </p>
+                <p className="text-xs font-mono text-slate-500">
+                  {a.email} · {a.role === 'super_admin' ? 'Super Admin' : a.role} · {a.uid}
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                <StatusText status={a.active ? 'active' : 'inactive'} />
+                {isSuperAdmin && a.uid !== actor.uid && (
+                  <button
+                    type="button"
+                    onClick={() => deleteAdminUser(a.uid, a.email, actor).then(load)}
+                    className="p-1.5 rounded text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+          ))
+        )}
       </div>
 
       {modalOpen && (

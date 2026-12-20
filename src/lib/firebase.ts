@@ -1,5 +1,13 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signOut,
+  setPersistence,
+  browserLocalPersistence,
+  type User,
+} from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -10,7 +18,10 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const PRIMARY_ADMIN_EMAIL = 'sahil265064@gmail.com';
+// Persist session across page refreshes
+void setPersistence(auth, browserLocalPersistence).catch((err) => {
+  console.warn('Auth persistence setup warning:', err);
+});
 
 export enum OperationType {
   CREATE = 'create',
@@ -73,7 +84,6 @@ export async function testFirestoreConnection(): Promise<boolean> {
       console.error('Please check your Firebase configuration: client is offline.');
       return false;
     }
-    // Permission denied confirms the Firestore backend responded live over the network.
     return true;
   }
 }
@@ -86,17 +96,34 @@ export async function logOutUser() {
   return signOut(auth);
 }
 
-export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
-  await auth.authStateReady();
-  const user = auth.currentUser;
+export async function authFetch(
+  input: string,
+  init: RequestInit = {},
+  explicitUser?: User | null,
+): Promise<Response> {
+  let user = explicitUser ?? auth.currentUser;
+  if (!user) {
+    await auth.authStateReady();
+    user = auth.currentUser;
+  }
   if (!user) {
     throw new Error('Authentication required.');
   }
-  const token = await user.getIdToken();
-  const headers = new Headers(init.headers);
-  headers.set('Authorization', `Bearer ${token}`);
-  if (typeof init.body === 'string' && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
+
+  const doRequest = async (forceRefresh: boolean) => {
+    const token = await user!.getIdToken(forceRefresh);
+    const headers = new Headers(init.headers);
+    headers.set('Authorization', `Bearer ${token}`);
+    if (typeof init.body === 'string' && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    return fetch(input, { ...init, headers });
+  };
+
+  let response = await doRequest(false);
+  if (response.status === 401) {
+    // Retry once with a force-refreshed ID token to handle expired sessions smoothly
+    response = await doRequest(true);
   }
-  return fetch(input, { ...init, headers });
+  return response;
 }

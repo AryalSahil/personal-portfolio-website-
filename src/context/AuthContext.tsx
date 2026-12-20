@@ -1,10 +1,9 @@
-import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, useCallback, useRef, type ReactNode } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import {
   auth,
   db,
-  PRIMARY_ADMIN_EMAIL,
   signInWithGoogle,
   logOutUser,
   authFetch,
@@ -13,104 +12,247 @@ import {
 import type { AdminRole } from '../shared/types.ts';
 import { recordAuditLog } from '../lib/dataService.ts';
 
+export type AuthDenialReason =
+  | 'unauthorized'
+  | 'unverified'
+  | 'session_expired'
+  | 'network_error'
+  | null;
+
+interface VerifyResponse {
+  verified?: boolean;
+  uid?: string;
+  email?: string;
+  displayName?: string;
+  isPrimaryOwner?: boolean;
+  role?: AdminRole | null;
+  isAuthorized?: boolean;
+  error?: string;
+  code?: string;
+}
+
 interface AuthContextValue {
   user: User | null;
   authReady: boolean;
+  verifying: boolean;
+  signingIn: boolean;
   isAuthorizedAdmin: boolean;
   adminRole: AdminRole | null;
   canWrite: boolean;
   isSuperAdmin: boolean;
+  denialReason: AuthDenialReason;
   authError: string | null;
   signIn: () => Promise<void>;
   signOut: () => Promise<void>;
+  retryVerification: () => Promise<void>;
   clearError: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function friendlyAuthError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes('auth/popup-closed-by-user')) {
+    return 'Sign-in was cancelled before finishing. Please try again.';
+  }
+  if (raw.includes('auth/popup-blocked')) {
+    return 'Your browser blocked the sign-in window. Allow pop-ups for this site and try again.';
+  }
+  if (raw.includes('auth/network-request-failed')) {
+    return 'Network error while connecting to Google. Check your connection and try again.';
+  }
+  if (raw.includes('auth/too-many-requests')) {
+    return 'Too many sign-in attempts. Please wait a moment before trying again.';
+  }
+  if (raw.includes('auth/unauthorized-domain')) {
+    return 'This domain is not authorized for Google Sign-In.';
+  }
+  return 'Could not complete sign-in. Please try again.';
+}
+
+async function ensureSuperAdminRecord(firebaseUser: User, email: string, displayName: string): Promise<void> {
+  try {
+    const adminRef = doc(db, 'admins', firebaseUser.uid);
+    const snap = await getDoc(adminRef);
+    if (!snap.exists()) {
+      // Strictly allowed by Firestore rules only when request.auth.token.email is the verified owner email
+      await setDoc(adminRef, {
+        uid: firebaseUser.uid,
+        email,
+        displayName: displayName.slice(0, 120),
+        role: 'super_admin',
+        active: true,
+        addedBy: firebaseUser.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    console.warn('Super Admin Firestore sync warning:', err);
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const [adminRole, setAdminRole] = useState<AdminRole | null>(null);
+  const [denialReason, setDenialReason] = useState<AuthDenialReason>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const explicitSignInRef = useRef(false);
 
-  useEffect(() => {
-    void testFirestoreConnection();
+  const resolveAuthorization = useCallback(async (firebaseUser: User | null) => {
+    setUser(firebaseUser);
+    setAuthError(null);
+    setDenialReason(null);
 
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      setUser(firebaseUser);
-      setAuthError(null);
+    if (!firebaseUser) {
+      setAdminRole(null);
+      setVerifying(false);
+      setAuthReady(true);
+      return;
+    }
 
-      if (!firebaseUser) {
+    if (!firebaseUser.emailVerified) {
+      setAdminRole(null);
+      setDenialReason('unverified');
+      setAuthError('Please verify your Google email address before accessing the admin dashboard.');
+      setVerifying(false);
+      setAuthReady(true);
+      return;
+    }
+
+    setVerifying(true);
+    try {
+      // Step 1: Verify ID token cryptographically on the backend and resolve primary Super Admin role
+      const res = await authFetch('/api/auth/verify', { method: 'POST' }, firebaseUser);
+      const data = (await res.json().catch(() => ({}))) as VerifyResponse;
+
+      if (res.status === 401) {
+        // Token expired or invalid even after refresh — sign out cleanly to prevent login loops
         setAdminRole(null);
-        setAuthReady(true);
+        setDenialReason('session_expired');
+        setAuthError(data.error || 'Your session has expired. Please sign in again.');
+        await logOutUser().catch(() => {});
         return;
       }
 
-      if (!firebaseUser.emailVerified) {
+      if (res.status === 403 && data.code === 'EMAIL_UNVERIFIED') {
         setAdminRole(null);
-        setAuthError('Please verify your email address before accessing the admin dashboard.');
-        setAuthReady(true);
+        setDenialReason('unverified');
+        setAuthError(data.error || 'Email verification is required.');
         return;
       }
 
-      // Server-side cryptographic verification of ID token
-      try {
-        const res = await authFetch('/api/auth/verify', { method: 'POST' });
-        if (!res.ok) {
-          setAdminRole(null);
-          setAuthReady(true);
+      if (res.ok && data.verified && data.isPrimaryOwner && data.role === 'super_admin') {
+        setAdminRole('super_admin');
+        setDenialReason(null);
+        await ensureSuperAdminRecord(
+          firebaseUser,
+          data.email || (firebaseUser.email || '').trim().toLowerCase(),
+          data.displayName || firebaseUser.displayName || 'Aryal Sahil',
+        );
+        if (explicitSignInRef.current) {
+          explicitSignInRef.current = false;
+          await recordAuditLog({
+            actorUid: firebaseUser.uid,
+            actorEmail: data.email || (firebaseUser.email || '').trim().toLowerCase(),
+            action: 'SIGN_IN',
+            module: 'auth',
+            recordId: firebaseUser.uid,
+            summary: 'Signed in as Super Admin via Google Authentication',
+          });
+        }
+        return;
+      }
+
+      if (!res.ok) {
+        // Backend verification unavailable (e.g., transient 5xx/429) — avoid falsely labeling the user unauthorized
+        setAdminRole(null);
+        setDenialReason('network_error');
+        setAuthError(data.error || 'Could not verify your session right now. Please try again.');
+        return;
+      }
+
+      // Step 2: Non-owner verified user — check rule-protected Firestore RBAC record (/admins/{uid})
+      const snap = await getDoc(doc(db, 'admins', firebaseUser.uid));
+      if (snap.exists() && snap.data()?.active === true) {
+        const role = snap.data()?.role as AdminRole;
+        if (role === 'super_admin' || role === 'editor' || role === 'viewer') {
+          setAdminRole(role);
+          setDenialReason(null);
+          if (explicitSignInRef.current) {
+            explicitSignInRef.current = false;
+            await recordAuditLog({
+              actorUid: firebaseUser.uid,
+              actorEmail: data.email || (firebaseUser.email || '').trim().toLowerCase(),
+              action: 'SIGN_IN',
+              module: 'auth',
+              recordId: firebaseUser.uid,
+              summary: `Signed in as ${role} via Google Authentication`,
+            });
+          }
           return;
         }
-      } catch {
-        // Proceed to Firestore RBAC lookup even if proxy check transiently fails
       }
 
-      if (firebaseUser.email === PRIMARY_ADMIN_EMAIL) {
-        setAdminRole('super_admin');
-        setAuthReady(true);
-        return;
-      }
-
+      // Genuinely unauthorized account
+      explicitSignInRef.current = false;
+      setAdminRole(null);
+      setDenialReason('unauthorized');
+    } catch {
+      // Network/proxy failure: fall back strictly to Firestore security-rule-enforced RBAC document lookup
       try {
         const snap = await getDoc(doc(db, 'admins', firebaseUser.uid));
         if (snap.exists() && snap.data()?.active === true) {
           const role = snap.data()?.role as AdminRole;
-          setAdminRole(role === 'super_admin' || role === 'editor' || role === 'viewer' ? role : null);
-        } else {
-          setAdminRole(null);
+          if (role === 'super_admin' || role === 'editor' || role === 'viewer') {
+            setAdminRole(role);
+            setDenialReason(null);
+            return;
+          }
         }
+        setAdminRole(null);
+        setDenialReason('network_error');
+        setAuthError('Unable to reach the verification service. Please check your connection and retry.');
       } catch {
         setAdminRole(null);
-      } finally {
-        setAuthReady(true);
+        setDenialReason('network_error');
+        setAuthError('Unable to reach the verification service. Please check your connection and retry.');
       }
-    });
-
-    return () => unsubscribe();
-  }, []);
-
-  const signIn = useCallback(async () => {
-    setAuthError(null);
-    try {
-      const result = await signInWithGoogle();
-      if (result.user.email === PRIMARY_ADMIN_EMAIL && result.user.emailVerified) {
-        await recordAuditLog({
-          actorUid: result.user.uid,
-          actorEmail: result.user.email || '',
-          action: 'SIGN_IN',
-          module: 'auth',
-          recordId: result.user.uid,
-          summary: 'Signed in via Google Authentication',
-        });
-      }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Sign-in was cancelled or failed.';
-      setAuthError(message.includes('popup-closed') ? 'Sign-in window closed before completing.' : message);
+    } finally {
+      setVerifying(false);
+      setAuthReady(true);
     }
   }, []);
 
+  useEffect(() => {
+    void testFirestoreConnection();
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      void resolveAuthorization(firebaseUser);
+    });
+    return () => unsubscribe();
+  }, [resolveAuthorization]);
+
+  const signIn = useCallback(async () => {
+    if (signingIn) return;
+    setSigningIn(true);
+    setAuthError(null);
+    setDenialReason(null);
+    explicitSignInRef.current = true;
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      explicitSignInRef.current = false;
+      setAuthError(friendlyAuthError(err));
+    } finally {
+      setSigningIn(false);
+    }
+  }, [signingIn]);
+
   const signOut = useCallback(async () => {
+    explicitSignInRef.current = false;
     if (user && adminRole) {
       await recordAuditLog({
         actorUid: user.uid,
@@ -119,11 +261,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         module: 'auth',
         recordId: user.uid,
         summary: 'Signed out of admin dashboard',
-      });
+      }).catch(() => {});
     }
     await logOutUser();
     setAdminRole(null);
+    setDenialReason(null);
+    setAuthError(null);
   }, [user, adminRole]);
+
+  const retryVerification = useCallback(async () => {
+    await resolveAuthorization(auth.currentUser);
+  }, [resolveAuthorization]);
 
   const isAuthorizedAdmin = Boolean(user && adminRole);
   const canWrite = adminRole === 'super_admin' || adminRole === 'editor';
@@ -134,13 +282,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       value={{
         user,
         authReady,
+        verifying,
+        signingIn,
         isAuthorizedAdmin,
         adminRole,
         canWrite,
         isSuperAdmin,
+        denialReason,
         authError,
         signIn,
         signOut,
+        retryVerification,
         clearError: () => setAuthError(null),
       }}
     >
