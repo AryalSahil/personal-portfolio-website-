@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
+import { SpeedInsights } from '@vercel/speed-insights/react';
 import { ErrorBoundary } from './components/ui/ErrorBoundary.tsx';
 import { ThemeProvider } from './context/ThemeContext.tsx';
 import { AuthProvider } from './context/AuthContext.tsx';
@@ -166,6 +167,7 @@ export default function App() {
       <ThemeProvider>
         <AuthProvider>
           <PortfolioShell />
+          <SpeedInsights />
         </AuthProvider>
       </ThemeProvider>
     </ErrorBoundary>
