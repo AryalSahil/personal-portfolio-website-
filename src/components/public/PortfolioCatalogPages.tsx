@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect } from 'react';
 import { ExternalLink, Github, X, FileText, Search } from 'lucide-react';
 import { SafeImage } from '../ui/SafeImage.tsx';
 import { MarkdownText } from './MarkdownText.tsx';
+import { Breadcrumbs } from './Breadcrumbs.tsx';
 import type {
   Experience,
   Project,
@@ -10,24 +11,38 @@ import type {
 } from '../../shared/types.ts';
 import { sanitizeHref } from '../../shared/validation.ts';
 
-export function ExperiencePage({ experiences }: { experiences: Experience[] }) {
+export function ExperiencePage({
+  experiences,
+  onNavigate,
+}: {
+  experiences: Experience[];
+  onNavigate?: (path: string) => void;
+}) {
   const [roleFilter, setRoleFilter] = useState<string>('all');
   const filtered =
     roleFilter === 'all' ? experiences : experiences.filter((e) => e.roleType === roleFilter);
 
   return (
-    <div className="max-w-5xl mx-auto px-6 py-16 space-y-10">
-      <div className="space-y-3 max-w-2xl">
-        <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
-          Experience &amp; Roles
-        </h1>
-        <p className="text-base text-slate-600 dark:text-slate-400">
-          Verified student ambassador appointments, product expert contributions, and technology community roles.
-        </p>
+    <div className="max-w-5xl mx-auto px-6 py-14 space-y-10 page-enter">
+      <div>
+        {onNavigate && (
+          <Breadcrumbs items={[{ label: 'Home', href: '/' }, { label: 'Experience' }]} onNavigate={onNavigate} />
+        )}
+        <div className="space-y-3 max-w-2xl">
+          <p className="text-xs font-semibold tracking-widest uppercase text-blue-600 dark:text-blue-400">
+            Timeline &amp; Verified Roles
+          </p>
+          <h1 className="text-4xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+            Experience &amp; Roles
+          </h1>
+          <p className="text-base text-slate-600 dark:text-slate-400">
+            Verified student ambassador appointments, product expert contributions, leadership, and technology community roles.
+          </p>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/60 dark:bg-slate-900 rounded-lg w-fit border border-slate-200 dark:border-slate-800">
-        {['all', 'ambassador', 'community', 'volunteer', 'engineering'].map((role) => (
+        {['all', 'ambassador', 'community', 'volunteer', 'engineering', 'education'].map((role) => (
           <button
             key={role}
             type="button"
@@ -48,34 +63,86 @@ export function ExperiencePage({ experiences }: { experiences: Experience[] }) {
           No experience records match the selected filter.
         </div>
       ) : (
-        <div className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-b border-slate-200 dark:border-slate-800">
+        <div className="relative pl-6 sm:pl-8 border-l-2 border-slate-200 dark:border-slate-800 space-y-8">
           {filtered.map((exp) => {
             const verifyUrl = sanitizeHref(exp.verificationUrl);
+            const logoUrl = sanitizeHref(exp.logoUrl);
+            const responsibilities = exp.responsibilities || [];
+            const skills = exp.skills || [];
             return (
-              <article key={exp.id} className="py-10 grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
-                <div className="md:col-span-4 space-y-1.5">
-                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">{exp.organization}</p>
-                  <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                    {exp.isCurrent ? `${exp.startDate || 'Current'} — Present` : `${exp.startDate} — ${exp.endDate}`}
-                  </p>
-                  {exp.location && <p className="text-xs text-slate-500 dark:text-slate-400">{exp.location}</p>}
-                </div>
-                <div className="md:col-span-8 space-y-4">
-                  <div className="space-y-1">
-                    <p className="text-xs text-slate-500 dark:text-slate-400 capitalize">{exp.roleType}</p>
-                    <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">{exp.title}</h2>
+              <article
+                key={exp.id}
+                className="relative rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-4"
+              >
+                <span
+                  className={`w-3.5 h-3.5 rounded-full border-2 border-slate-50 dark:border-slate-950 absolute -left-[33px] sm:-left-[41px] top-8 ${
+                    exp.isCurrent ? 'bg-emerald-500' : 'bg-blue-600 dark:bg-blue-400'
+                  }`}
+                />
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                  <div className="flex items-start gap-4 min-w-0">
+                    {logoUrl && (
+                      <SafeImage
+                        src={logoUrl}
+                        alt={exp.organization}
+                        containerClassName="w-12 h-12 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 shrink-0"
+                        className="w-full h-full object-contain p-1"
+                        fallbackLabel={exp.organization}
+                      />
+                    )}
+                    <div className="space-y-1 min-w-0">
+                      <p className="text-xs font-medium text-blue-600 dark:text-blue-400 capitalize">
+                        {exp.roleType}
+                        {exp.isCurrent ? ' · Active' : ''}
+                      </p>
+                      <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">{exp.title}</h2>
+                      <p className="text-sm font-medium text-slate-600 dark:text-slate-300">{exp.organization}</p>
+                    </div>
                   </div>
-                  <p className="text-sm sm:text-[15px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                    {exp.description}
-                  </p>
-                  {exp.highlights.length > 0 && (
-                    <ul className="list-disc pl-5 space-y-1.5 text-sm text-slate-700 dark:text-slate-300">
+                  <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 sm:text-right shrink-0 space-y-0.5">
+                    <p>
+                      {exp.isCurrent
+                        ? `${exp.startDate || 'Current'} — Present`
+                        : `${exp.startDate} — ${exp.endDate}`}
+                    </p>
+                    {exp.location && <p className="font-sans">{exp.location}</p>}
+                  </div>
+                </div>
+
+                <p className="text-sm sm:text-[15px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {exp.description}
+                </p>
+
+                {responsibilities.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Responsibilities</p>
+                    <ul className="list-disc pl-5 space-y-1 text-sm text-slate-700 dark:text-slate-300">
+                      {responsibilities.map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {exp.highlights.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Highlights</p>
+                    <ul className="list-disc pl-5 space-y-1 text-sm text-slate-700 dark:text-slate-300">
                       {exp.highlights.map((item, idx) => (
                         <li key={idx}>{item}</li>
                       ))}
                     </ul>
-                  )}
-                  {verifyUrl && (
+                  </div>
+                )}
+
+                {skills.length > 0 && (
+                  <p className="text-xs font-mono text-slate-500 dark:text-slate-400 pt-1">
+                    {skills.join(' · ')}
+                  </p>
+                )}
+
+                {verifyUrl && (
+                  <div className="pt-2">
                     <a
                       href={verifyUrl}
                       target="_blank"
@@ -85,8 +152,8 @@ export function ExperiencePage({ experiences }: { experiences: Experience[] }) {
                       <span>Verify role</span>
                       <ExternalLink className="w-3.5 h-3.5" />
                     </a>
-                  )}
-                </div>
+                  </div>
+                )}
               </article>
             );
           })}
@@ -96,10 +163,24 @@ export function ExperiencePage({ experiences }: { experiences: Experience[] }) {
   );
 }
 
-export function ProjectsPage({ projects }: { projects: Project[] }) {
+export function ProjectsPage({
+  projects,
+  onNavigate,
+}: {
+  projects: Project[];
+  onNavigate?: (path: string) => void;
+}) {
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('all');
   const [activeProject, setActiveProject] = useState<Project | null>(null);
+
+  const openProject = (project: Project) => {
+    if (onNavigate && project.slug) {
+      onNavigate(`/projects/${project.slug}`);
+      return;
+    }
+    setActiveProject(project);
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -197,7 +278,7 @@ export function ProjectsPage({ projects }: { projects: Project[] }) {
               >
                 <button
                   type="button"
-                  onClick={() => setActiveProject(project)}
+                  onClick={() => openProject(project)}
                   className="text-left block w-full cursor-pointer group"
                 >
                   <SafeImage
@@ -216,7 +297,7 @@ export function ProjectsPage({ projects }: { projects: Project[] }) {
                     </p>
                     <button
                       type="button"
-                      onClick={() => setActiveProject(project)}
+                      onClick={() => openProject(project)}
                       className="text-left text-lg font-semibold text-slate-900 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer"
                     >
                       {project.title}
@@ -233,10 +314,10 @@ export function ProjectsPage({ projects }: { projects: Project[] }) {
                   <div className="flex items-center gap-4 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs font-medium">
                     <button
                       type="button"
-                      onClick={() => setActiveProject(project)}
+                      onClick={() => openProject(project)}
                       className="text-slate-900 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer"
                     >
-                      Details
+                      Case study
                     </button>
                     {gh && (
                       <a href={gh} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100">
@@ -353,24 +434,101 @@ export function ProjectsPage({ projects }: { projects: Project[] }) {
   );
 }
 
-export function CertificationsPage({ certifications }: { certifications: Certification[] }) {
+export function CertificationsPage({
+  certifications,
+  onNavigate,
+}: {
+  certifications: Certification[];
+  onNavigate?: (path: string) => void;
+}) {
   const [previewCert, setPreviewCert] = useState<Certification | null>(null);
+  const [search, setSearch] = useState('');
+  const [catFilter, setCatFilter] = useState('all');
+
+  const categories = useMemo(
+    () => Array.from(new Set(certifications.map((c) => c.category || 'General'))).sort(),
+    [certifications],
+  );
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return certifications.filter((c) => {
+      const cat = c.category || 'General';
+      const catOk = catFilter === 'all' || cat === catFilter;
+      const qOk =
+        !q ||
+        c.title.toLowerCase().includes(q) ||
+        c.issuer.toLowerCase().includes(q) ||
+        (c.credentialId || '').toLowerCase().includes(q);
+      return catOk && qOk;
+    });
+  }, [certifications, search, catFilter]);
 
   return (
-    <div className="max-w-6xl mx-auto px-6 py-16 space-y-10">
-      <div className="space-y-3 max-w-2xl">
-        <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
-          Certifications
-        </h1>
-        <p className="text-base text-slate-600 dark:text-slate-400">
-          Verified credentials, certificates, and course completions with direct verification links.
-        </p>
+    <div className="max-w-6xl mx-auto px-6 py-14 space-y-10 page-enter">
+      <div>
+        {onNavigate && (
+          <Breadcrumbs items={[{ label: 'Home', href: '/' }, { label: 'Certificates' }]} onNavigate={onNavigate} />
+        )}
+        <div className="space-y-3 max-w-2xl">
+          <p className="text-xs font-semibold tracking-widest uppercase text-blue-600 dark:text-blue-400">
+            Verified Credentials
+          </p>
+          <h1 className="text-4xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+            Certificates &amp; Credentials
+          </h1>
+          <p className="text-base text-slate-600 dark:text-slate-400">
+            Verified credentials, certificates, and course completions with direct verification links and document previews.
+          </p>
+        </div>
       </div>
 
-      {certifications.length === 0 ? (
+      {certifications.length > 0 && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/60 dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 w-fit">
+            <button
+              type="button"
+              onClick={() => setCatFilter('all')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                catFilter === 'all'
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              All
+            </button>
+            {categories.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCatFilter(cat)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                  catFilter === cat
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+          <label className="relative w-full sm:w-64">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search title, issuer, or ID..."
+              className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+            />
+          </label>
+        </div>
+      )}
+
+      {filtered.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center space-y-2">
           <p className="text-base font-medium text-slate-900 dark:text-slate-100">
-            No certifications published yet
+            {certifications.length === 0 ? 'No certificates published yet' : 'No matching certificates found'}
           </p>
           <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
             Only verified credentials are listed here. Add certificates with verification URLs or PDF copies from the admin dashboard.
@@ -378,7 +536,7 @@ export function CertificationsPage({ certifications }: { certifications: Certifi
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {certifications.map((cert) => {
+          {filtered.map((cert) => {
             const verifyUrl = sanitizeHref(cert.credentialUrl);
             const mediaUrl = sanitizeHref(cert.mediaUrl);
             return (
@@ -402,6 +560,7 @@ export function CertificationsPage({ certifications }: { certifications: Certifi
                 <div className="p-6 flex-1 flex flex-col justify-between gap-4">
                   <div className="space-y-1.5">
                     <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      {cert.category ? `${cert.category} · ` : ''}
                       {cert.issuer} · {cert.issueDate}
                     </p>
                     <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">{cert.title}</h2>

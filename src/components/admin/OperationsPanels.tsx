@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo, useCallback, type ChangeEvent, type FormEvent } from 'react';
-import { Upload, Trash2, Copy, Check, Search, Plus, FileText, Link as LinkIcon, Eye, EyeOff, ShieldCheck } from 'lucide-react';
+import { Upload, Trash2, Copy, Check, Search, Plus, FileText, Link as LinkIcon, Eye, EyeOff, ShieldCheck, Download, Database } from 'lucide-react';
 import {
   fetchAdminCollection,
   updateContactMessage,
@@ -9,6 +9,8 @@ import {
   deleteMediaRecord,
   cleanupOrphanedMedia,
   markNotificationRead,
+  downloadDatabaseBackup,
+  restoreDatabaseBackup,
   formatDateTime,
 } from '../../lib/dataService.ts';
 import type {
@@ -578,6 +580,61 @@ export function AdminSecurityPanel() {
   const [showNew, setShowNew] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [backupBusy, setBackupBusy] = useState<'export' | 'restore' | null>(null);
+  const [backupMsg, setBackupMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [pendingRestore, setPendingRestore] = useState<{ filename: string; data: unknown; summary: string } | null>(null);
+
+  const handleExportBackup = async () => {
+    setBackupMsg(null);
+    setBackupBusy('export');
+    try {
+      const filename = await downloadDatabaseBackup();
+      setBackupMsg({ type: 'ok', text: `Downloaded backup snapshot (${filename}).` });
+    } catch (err) {
+      setBackupMsg({ type: 'err', text: err instanceof Error ? err.message : 'Export failed.' });
+    } finally {
+      setBackupBusy(null);
+    }
+  };
+
+  const handleSelectRestoreFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBackupMsg(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      const projCount = Array.isArray(parsed.projects) ? parsed.projects.length : 0;
+      const postCount = Array.isArray(parsed.blogPosts) ? parsed.blogPosts.length : 0;
+      const expCount = Array.isArray(parsed.experiences) ? parsed.experiences.length : 0;
+      setPendingRestore({
+        filename: file.name,
+        data: parsed,
+        summary: `${projCount} projects, ${postCount} blog posts, ${expCount} experiences`,
+      });
+    } catch {
+      setBackupMsg({ type: 'err', text: 'Selected file is not valid JSON.' });
+    }
+  };
+
+  const confirmRestore = async () => {
+    if (!pendingRestore) return;
+    setBackupMsg(null);
+    setBackupBusy('restore');
+    try {
+      const res = await restoreDatabaseBackup(pendingRestore.data);
+      setBackupMsg({
+        type: 'ok',
+        text: `Restored backup successfully (v${res.version}: ${res.counts.projects ?? 0} projects, ${res.counts.blogPosts ?? 0} blog posts). Public site updated live.`,
+      });
+      setPendingRestore(null);
+    } catch (err) {
+      setBackupMsg({ type: 'err', text: err instanceof Error ? err.message : 'Restore failed.' });
+    } finally {
+      setBackupBusy(null);
+    }
+  };
 
   const handleChangePassword = async (e: FormEvent) => {
     e.preventDefault();
@@ -722,6 +779,86 @@ export function AdminSecurityPanel() {
               {saving ? 'Updating...' : 'Update Password'}
             </button>
           </form>
+        )}
+      </div>
+
+      {/* Database Backup & Restore */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 max-w-2xl">
+        <div className="flex items-start gap-3">
+          <div className="w-9 h-9 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+            <Database className="w-5 h-5" />
+          </div>
+          <div className="space-y-1">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Database Backup &amp; Restore</h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Export your entire portfolio database as a portable JSON snapshot, or restore from a previous backup with automatic live sync.
+            </p>
+          </div>
+        </div>
+
+        {backupMsg && (
+          <div
+            className={`rounded-lg px-4 py-3 text-sm border ${
+              backupMsg.type === 'ok'
+                ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                : 'border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300'
+            }`}
+          >
+            {backupMsg.text}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          <button
+            type="button"
+            disabled={backupBusy !== null}
+            onClick={() => void handleExportBackup()}
+            className="px-4 py-2 text-sm font-medium rounded-lg bg-slate-900 text-white dark:bg-blue-600 hover:opacity-90 disabled:opacity-60 inline-flex items-center gap-2 cursor-pointer"
+          >
+            <Download className="w-4 h-4" />
+            <span>{backupBusy === 'export' ? 'Exporting...' : 'Download JSON Backup'}</span>
+          </button>
+
+          <label className="px-4 py-2 text-sm font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-2 cursor-pointer">
+            <Upload className="w-4 h-4" />
+            <span>Restore from JSON</span>
+            <input
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              disabled={backupBusy !== null}
+              onChange={(e) => void handleSelectRestoreFile(e)}
+            />
+          </label>
+        </div>
+
+        {pendingRestore && (
+          <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 p-4 space-y-3">
+            <div className="space-y-1 text-sm">
+              <p className="font-semibold text-amber-900 dark:text-amber-200">Confirm database restore</p>
+              <p className="text-xs text-amber-800/90 dark:text-amber-300/90">
+                Restore <span className="font-mono">{pendingRestore.filename}</span> ({pendingRestore.summary})? This replaces current content and immediately updates the live site.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={backupBusy === 'restore'}
+                onClick={() => void confirmRestore()}
+                className="px-3.5 py-1.5 text-xs font-medium rounded-lg bg-amber-600 text-white hover:bg-amber-500 disabled:opacity-60 cursor-pointer"
+              >
+                {backupBusy === 'restore' ? 'Restoring...' : 'Confirm Restore'}
+              </button>
+              <button
+                type="button"
+                disabled={backupBusy === 'restore'}
+                onClick={() => setPendingRestore(null)}
+                className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
         )}
       </div>
     </div>

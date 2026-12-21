@@ -1,4 +1,4 @@
-import { useState, useRef, type FormEvent } from 'react';
+import { useState, useRef, useEffect, type FormEvent } from 'react';
 import { Mail, MapPin, Github, Linkedin, CheckCircle2, Send } from 'lucide-react';
 import { submitContactMessage } from '../../lib/dataService.ts';
 import { contactSubmissionSchema, sanitizeHref } from '../../shared/validation.ts';
@@ -7,19 +7,32 @@ import type { Profile, WebsiteSettings } from '../../shared/types.ts';
 export function ContactPage({
   profile,
   settings,
+  initialSubject = '',
 }: {
   profile: Profile;
   settings: WebsiteSettings;
+  initialSubject?: string;
 }) {
   const renderedAtRef = useRef<number>(Date.now());
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [subject, setSubject] = useState('');
+  const [subject, setSubject] = useState(initialSubject);
   const [message, setMessage] = useState('');
   const [website, setWebsite] = useState(''); // Honeypot
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
+
+  useEffect(() => {
+    const urlSubject =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('subject') || ''
+        : '';
+    const next = initialSubject || urlSubject;
+    if (next) {
+      setSubject(next);
+    }
+  }, [initialSubject]);
 
   const publicEmail = profile.socialLinks?.email || settings.contactEmail;
   const github = sanitizeHref(profile.socialLinks?.github);

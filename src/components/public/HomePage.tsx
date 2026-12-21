@@ -1,4 +1,4 @@
-import { ArrowUpRight, ArrowRight, Github, Linkedin, Mail, Globe } from 'lucide-react';
+import { ArrowUpRight, ArrowRight, Github, Linkedin, Mail, Globe, Download } from 'lucide-react';
 import { SafeImage } from '../ui/SafeImage.tsx';
 import type { PublicPortfolioData } from '../../lib/dataService.ts';
 import { sanitizeHref } from '../../shared/validation.ts';
@@ -17,10 +17,11 @@ export function HomePage({ data, onNavigate }: HomePageProps) {
   const github = sanitizeHref(profile.socialLinks?.github);
   const linkedin = sanitizeHref(profile.socialLinks?.linkedin);
   const website = sanitizeHref(profile.socialLinks?.website);
+  const resumeHref = sanitizeHref(profile.resumeUrl);
   const email = profile.socialLinks?.email || settings.contactEmail;
 
   return (
-    <div className="space-y-24 pb-24">
+    <div className="space-y-24 pb-24 page-enter">
       {/* Split-Screen Editorial Hero */}
       <section className="max-w-6xl mx-auto px-6 pt-12 md:pt-20">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
@@ -78,6 +79,17 @@ export function HomePage({ data, onNavigate }: HomePageProps) {
                 >
                   Contact
                 </button>
+                {resumeHref && (
+                  <a
+                    href={resumeHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-4 py-2.5 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors inline-flex items-center gap-1.5"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Resume</span>
+                  </a>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-5 text-sm text-slate-500 dark:text-slate-400">
@@ -198,8 +210,8 @@ export function HomePage({ data, onNavigate }: HomePageProps) {
             {featuredProjects.map((project, idx) => (
               <article
                 key={project.id}
-                onClick={() => onNavigate('/projects')}
-                className={`group rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden cursor-pointer hover:border-slate-300 dark:hover:border-slate-700 transition-colors flex flex-col ${
+                onClick={() => onNavigate(`/projects/${project.slug}`)}
+                className={`group rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden cursor-pointer hover:border-slate-300 dark:hover:border-slate-700 hover:-translate-y-0.5 hover:shadow-lg hover:shadow-slate-900/5 dark:hover:shadow-black/30 transition-all duration-200 flex flex-col ${
                   featuredProjects.length === 1 && idx === 0 ? 'md:col-span-2 lg:col-span-3 lg:grid lg:grid-cols-12' : ''
                 }`}
               >
@@ -231,7 +243,7 @@ export function HomePage({ data, onNavigate }: HomePageProps) {
                     </p>
                   </div>
                   <div className="text-sm font-medium text-slate-900 dark:text-slate-100 inline-flex items-center gap-1 pt-2">
-                    <span>Read overview</span>
+                    <span>View case study</span>
                     <ArrowUpRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                   </div>
                 </div>

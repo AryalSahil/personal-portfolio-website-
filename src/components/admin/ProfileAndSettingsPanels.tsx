@@ -30,7 +30,7 @@ export function ProfileManagerPanel({
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  const handleProfileUpload = async (field: 'avatarUrl' | 'heroImageUrl', e: ChangeEvent<HTMLInputElement>) => {
+  const handleProfileUpload = async (field: 'avatarUrl' | 'heroImageUrl' | 'resumeUrl', e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !form) return;
@@ -38,11 +38,20 @@ export function ProfileManagerPanel({
     setMsg(null);
     setUploadingField(field);
     try {
-      const saved = await uploadMediaFile(file, 'profile', form.fullName || file.name, actor);
+      const saved = await uploadMediaFile(
+        file,
+        'profile',
+        field === 'resumeUrl' ? `${form.fullName || 'Resume'} CV` : form.fullName || file.name,
+        actor,
+      );
       setForm((prev) => (prev ? { ...prev, [field]: saved.url } : prev));
-      setMsg('Image uploaded. Click Save Changes to publish it live.');
+      setMsg(
+        field === 'resumeUrl'
+          ? 'Resume PDF uploaded. Click Save Changes to publish it live.'
+          : 'Image uploaded. Click Save Changes to publish it live.',
+      );
     } catch (error) {
-      setErr(error instanceof Error ? error.message : 'Image upload failed.');
+      setErr(error instanceof Error ? error.message : 'Upload failed.');
     } finally {
       setUploadingField(null);
     }
@@ -170,8 +179,17 @@ export function ProfileManagerPanel({
                 </div>
               </Field>
             </div>
-            <Field label="Resume / CV URL">
-              <input className={inputClass} value={form.resumeUrl} onChange={(e) => setForm({ ...form, resumeUrl: e.target.value })} placeholder="https:// or /api/media/file/..." disabled={!canWrite} />
+            <Field label="Resume / CV URL (PDF)" hint="Upload a PDF or paste an external link to show the Resume button on Home and About.">
+              <div className="flex items-center gap-2">
+                <input className={inputClass} value={form.resumeUrl} onChange={(e) => setForm({ ...form, resumeUrl: e.target.value })} placeholder="https:// or /api/media/file/..." disabled={!canWrite} />
+                {canWrite && (
+                  <label className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploadingField === 'resumeUrl' ? 'Uploading...' : 'Upload PDF'}</span>
+                    <input type="file" accept=".pdf,application/pdf" className="hidden" disabled={uploadingField === 'resumeUrl'} onChange={(e) => void handleProfileUpload('resumeUrl', e)} />
+                  </label>
+                )}
+              </div>
             </Field>
             <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
               <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Social Links</p>
@@ -244,25 +262,37 @@ export function SettingsAndSeoPanel({
 }) {
   const [form, setForm] = useState<WebsiteSettings | null>(null);
   const [saving, setSaving] = useState(false);
-  const [uploadingOg, setUploadingOg] = useState(false);
+  const [uploadingField, setUploadingField] = useState<'ogImageUrl' | 'speakerPhotoUrl' | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  const handleOgUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+  const handleSettingsUpload = async (
+    field: 'ogImageUrl' | 'speakerPhotoUrl',
+    e: ChangeEvent<HTMLInputElement>,
+  ) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !form) return;
     setErr(null);
     setMsg(null);
-    setUploadingOg(true);
+    setUploadingField(field);
     try {
-      const saved = await uploadMediaFile(file, 'general', form.siteTitle || file.name, actor);
-      setForm((prev) => (prev ? { ...prev, ogImageUrl: saved.url } : prev));
-      setMsg('Share image uploaded. Click Save Settings to publish it live.');
+      const saved = await uploadMediaFile(
+        file,
+        field === 'speakerPhotoUrl' ? 'speaker' : 'general',
+        form.siteTitle || file.name,
+        actor,
+      );
+      setForm((prev) => (prev ? { ...prev, [field]: saved.url } : prev));
+      setMsg(
+        field === 'speakerPhotoUrl'
+          ? 'Speaker photo uploaded. Click Save Settings to publish it live.'
+          : 'Share image uploaded. Click Save Settings to publish it live.',
+      );
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'Image upload failed.');
     } finally {
-      setUploadingOg(false);
+      setUploadingField(null);
     }
   };
 
@@ -285,6 +315,8 @@ export function SettingsAndSeoPanel({
       ogImageUrl: form.ogImageUrl || '',
       canonicalUrl: form.canonicalUrl || '',
       contactEmail: form.contactEmail || '',
+      speakerIntro: form.speakerIntro || '',
+      speakerPhotoUrl: form.speakerPhotoUrl || '',
       showBlog: form.showBlog,
       showCertifications: form.showCertifications,
       showCommunity: form.showCommunity,
@@ -341,8 +373,8 @@ export function SettingsAndSeoPanel({
                 {canWrite && (
                   <label className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer">
                     <Upload className="w-3.5 h-3.5" />
-                    <span>{uploadingOg ? '...' : 'Upload'}</span>
-                    <input type="file" accept=".jpg,.jpeg,.png,.webp,.gif" className="hidden" disabled={uploadingOg} onChange={(e) => void handleOgUpload(e)} />
+                    <span>{uploadingField === 'ogImageUrl' ? '...' : 'Upload'}</span>
+                    <input type="file" accept=".jpg,.jpeg,.png,.webp,.gif" className="hidden" disabled={uploadingField === 'ogImageUrl'} onChange={(e) => void handleSettingsUpload('ogImageUrl', e)} />
                   </label>
                 )}
               </div>
@@ -359,6 +391,10 @@ export function SettingsAndSeoPanel({
                 <span>Inspect /robots.txt</span>
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
+              <a href="/rss.xml" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline">
+                <span>Inspect /rss.xml</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
             </div>
           </>
         ) : (
@@ -372,11 +408,40 @@ export function SettingsAndSeoPanel({
             <Field label="Footer Note">
               <input className={inputClass} value={form.footerNote} onChange={(e) => setForm({ ...form, footerNote: e.target.value })} disabled={!canWrite} />
             </Field>
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
+              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Speaking Page Profile</p>
+              <Field label="Speaker Bio / Introduction" hint="Displayed in the hero section of /speaking.">
+                <textarea
+                  rows={3}
+                  className={inputClass}
+                  value={form.speakerIntro || ''}
+                  onChange={(e) => setForm({ ...form, speakerIntro: e.target.value })}
+                  disabled={!canWrite}
+                />
+              </Field>
+              <Field label="Speaker Portrait URL" hint="Falls back to your main profile avatar if left blank.">
+                <div className="flex items-center gap-2">
+                  <input
+                    className={inputClass}
+                    value={form.speakerPhotoUrl || ''}
+                    onChange={(e) => setForm({ ...form, speakerPhotoUrl: e.target.value })}
+                    disabled={!canWrite}
+                  />
+                  {canWrite && (
+                    <label className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{uploadingField === 'speakerPhotoUrl' ? '...' : 'Upload'}</span>
+                      <input type="file" accept=".jpg,.jpeg,.png,.webp,.gif" className="hidden" disabled={uploadingField === 'speakerPhotoUrl'} onChange={(e) => void handleSettingsUpload('speakerPhotoUrl', e)} />
+                    </label>
+                  )}
+                </div>
+              </Field>
+            </div>
             <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
               <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Public Navigation Visibility</p>
               {[
                 { key: 'showBlog' as const, label: 'Show Blog & Technical Writing' },
-                { key: 'showCertifications' as const, label: 'Show Certifications Gallery' },
+                { key: 'showCertifications' as const, label: 'Show Certificates Gallery' },
                 { key: 'showCommunity' as const, label: 'Show Community Activities' },
               ].map((toggle) => (
                 <label key={toggle.key} className="flex items-center gap-3 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">

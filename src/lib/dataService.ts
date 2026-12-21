@@ -9,6 +9,17 @@ import type {
   CommunityActivity,
   BlogCategory,
   BlogPost,
+  ServiceItem,
+  SpeakingTopic,
+  SpeakingEvent,
+  PricingPackage,
+  ClientItem,
+  TestimonialItem,
+  CodingProfile,
+  StartupItem,
+  TeamMember,
+  PageSetting,
+  NavigationSetting,
   ContactMessage,
   MediaFile,
   NotificationItem,
@@ -76,6 +87,17 @@ export interface PublicPortfolioData {
   communityActivities: CommunityActivity[];
   blogCategories: BlogCategory[];
   blogPosts: BlogPost[];
+  services: ServiceItem[];
+  speakingTopics: SpeakingTopic[];
+  speakingEvents: SpeakingEvent[];
+  pricingPackages: PricingPackage[];
+  clients: ClientItem[];
+  testimonials: TestimonialItem[];
+  codingProfiles: CodingProfile[];
+  startups: StartupItem[];
+  teamMembers: TeamMember[];
+  pageSettings: PageSetting[];
+  navigationSettings: NavigationSetting[];
 }
 
 export async function fetchPublicPortfolio(versionHint?: number): Promise<PublicPortfolioData> {
@@ -313,11 +335,134 @@ export async function fetchDashboardOverview(): Promise<{
     unreadMessages: number;
     unreadNotifications: number;
     totalMedia: number;
+    totalViews?: number;
   };
+  statusBreakdown?: { published: number; draft: number; unpublished: number; archived: number };
+  inquiryTrend?: Array<{ date: string; count: number }>;
+  topViewedProjects?: Array<{ id: string; title: string; slug: string; status: string; views: number }>;
+  topViewedPosts?: Array<{ id: string; title: string; slug: string; status: string; views: number }>;
   recentAuditLogs: AuditLog[];
   recentNotifications: NotificationItem[];
   recentMessages: ContactMessage[];
 }> {
   const response = await adminFetch('/api/admin/overview');
   return parseJsonOrThrow(response, 'Unable to load dashboard metrics.');
+}
+
+// --- Anonymous View Counts ---
+
+export async function trackAndGetPublicView(
+  collection: 'projects' | 'blogPosts',
+  slug: string,
+): Promise<number> {
+  const sessionKey = `viewed:${collection}:${slug}`;
+  const alreadyViewed =
+    typeof sessionStorage !== 'undefined' && sessionStorage.getItem(sessionKey) === '1';
+
+  if (alreadyViewed) {
+    const res = await fetch(
+      `/api/analytics/view/${encodeURIComponent(collection)}/${encodeURIComponent(slug)}`,
+      { cache: 'no-store' },
+    );
+    if (!res.ok) return 0;
+    const data = (await res.json().catch(() => ({}))) as { views?: number };
+    return Number(data.views || 0);
+  }
+
+  const res = await fetch('/api/analytics/view', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ collection, slug }),
+  });
+  if (!res.ok) return 0;
+  try {
+    sessionStorage.setItem(sessionKey, '1');
+  } catch {
+    // ignore storage errors
+  }
+  const data = (await res.json().catch(() => ({}))) as { views?: number };
+  return Number(data.views || 0);
+}
+
+// --- Reorder Collection ---
+
+export async function reorderContentDocs(
+  collectionName: string,
+  orderedIds: string[],
+): Promise<void> {
+  const response = await adminFetch(`/api/admin/collections/${encodeURIComponent(collectionName)}/reorder`, {
+    method: 'POST',
+    body: JSON.stringify({ orderedIds }),
+  });
+  await parseJsonOrThrow<{ ok: boolean; changed: number }>(response, 'Could not reorder items.');
+  broadcastTabSync({ module: collectionName, action: 'update', recordId: 'sort-order', visibility: 'public_changed' });
+}
+
+// --- Draft Previews ---
+
+export async function createPreviewLink(
+  collection: 'projects' | 'blogPosts',
+  id: string,
+): Promise<{ token: string; previewPath: string; expiresAt: string; slug: string; status: string }> {
+  const response = await adminFetch('/api/admin/preview-token', {
+    method: 'POST',
+    body: JSON.stringify({ collection, id }),
+  });
+  return parseJsonOrThrow(response, 'Could not generate preview link.');
+}
+
+export async function fetchPreviewRecord<T>(
+  collection: 'projects' | 'blogPosts',
+  slug: string,
+  token?: string,
+): Promise<T> {
+  const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+  const response = await fetch(
+    `/api/preview/${encodeURIComponent(collection)}/${encodeURIComponent(slug)}${qs}`,
+    { credentials: 'include', cache: 'no-store' },
+  );
+  const data = await parseJsonOrThrow<{ item: T }>(response, 'Preview link is invalid or expired.');
+  return data.item;
+}
+
+// --- Database Backup & Restore ---
+
+export async function downloadDatabaseBackup(): Promise<string> {
+  const response = await adminFetch('/api/admin/backup');
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error((err as { error?: string }).error || 'Could not export backup.');
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get('content-disposition') || '';
+  const match = disposition.match(/filename="([^"]+)"/);
+  const filename = match?.[1] || `portfolio-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return filename;
+}
+
+export async function restoreDatabaseBackup(snapshot: unknown): Promise<{
+  version: number;
+  updatedAt: string;
+  counts: Record<string, number>;
+}> {
+  const response = await adminFetch('/api/admin/restore', {
+    method: 'POST',
+    body: JSON.stringify(snapshot),
+  });
+  const data = await parseJsonOrThrow<{
+    ok: boolean;
+    version: number;
+    updatedAt: string;
+    counts: Record<string, number>;
+  }>(response, 'Could not restore backup file.');
+  broadcastTabSync({ module: 'system', action: 'seed', visibility: 'public_changed' });
+  return data;
 }

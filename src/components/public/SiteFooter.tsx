@@ -1,25 +1,58 @@
 import { Shield } from 'lucide-react';
-import type { Profile, WebsiteSettings } from '../../shared/types.ts';
+import type { PageSetting, Profile, WebsiteSettings } from '../../shared/types.ts';
 import { sanitizeHref } from '../../shared/validation.ts';
 
 interface SiteFooterProps {
   profile: Profile;
   settings: WebsiteSettings;
+  pageSettings?: PageSetting[];
   onNavigate: (path: string) => void;
 }
 
-export function SiteFooter({ profile, settings, onNavigate }: SiteFooterProps) {
+export function SiteFooter({ profile, settings, pageSettings = [], onNavigate }: SiteFooterProps) {
   const year = new Date().getFullYear();
   const github = sanitizeHref(profile.socialLinks?.github);
   const linkedin = sanitizeHref(profile.socialLinks?.linkedin);
   const xUrl = sanitizeHref(profile.socialLinks?.x);
   const email = profile.socialLinks?.email || settings.contactEmail;
 
+  const isEnabled = (href: string) => {
+    if (href === '/blog' && !settings.showBlog) return false;
+    if ((href === '/certificates' || href === '/certifications') && !settings.showCertifications) return false;
+    if (href === '/community' && !settings.showCommunity) return false;
+    const found = pageSettings.find((p) => p.slug === href);
+    return found ? found.enabled !== false : true;
+  };
+
+  const workLinks = [
+    { label: 'Services', href: '/services' },
+    { label: 'Projects', href: '/projects' },
+    { label: 'Experience', href: '/experience' },
+    { label: 'Pricing', href: '/pricing' },
+    { label: 'Startups', href: '/startups' },
+  ].filter((l) => isEnabled(l.href));
+
+  const brandLinks = [
+    { label: 'About', href: '/about' },
+    { label: 'Speaking', href: '/speaking' },
+    { label: 'Clients', href: '/clients' },
+    { label: 'Team', href: '/team' },
+    { label: 'Blog', href: '/blog' },
+  ].filter((l) => isEnabled(l.href));
+
+  const credentialLinks = [
+    { label: 'Certificates', href: '/certificates' },
+    { label: 'Coding Profiles', href: '/coding-profiles' },
+    { label: 'Skills', href: '/skills' },
+    { label: 'Community', href: '/community' },
+    { label: 'Contact', href: '/contact' },
+  ].filter((l) => isEnabled(l.href));
+
   return (
     <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
       <div className="max-w-6xl mx-auto px-6 py-12">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-8 pb-10 border-b border-slate-200/70 dark:border-slate-800/70">
-          <div className="md:col-span-5 space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-8 pb-10 border-b border-slate-200/70 dark:border-slate-800/70">
+          <div className="lg:col-span-4 space-y-3">
             <button
               type="button"
               onClick={() => onNavigate('/')}
@@ -33,47 +66,80 @@ export function SiteFooter({ profile, settings, onNavigate }: SiteFooterProps) {
             <p className="text-xs text-slate-500 dark:text-slate-500">{profile.location}</p>
           </div>
 
-          <div className="md:col-span-3 space-y-3">
+          <div className="lg:col-span-2 space-y-3">
+            <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Work</p>
+            <div className="flex flex-col gap-2 items-start text-sm text-slate-600 dark:text-slate-400">
+              {workLinks.map((l) => (
+                <button
+                  key={l.href}
+                  type="button"
+                  onClick={() => onNavigate(l.href)}
+                  className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
+                >
+                  {l.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="lg:col-span-2 space-y-3">
+            <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Brand</p>
+            <div className="flex flex-col gap-2 items-start text-sm text-slate-600 dark:text-slate-400">
+              {brandLinks.map((l) => (
+                <button
+                  key={l.href}
+                  type="button"
+                  onClick={() => onNavigate(l.href)}
+                  className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
+                >
+                  {l.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="lg:col-span-2 space-y-3">
             <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Explore</p>
             <div className="flex flex-col gap-2 items-start text-sm text-slate-600 dark:text-slate-400">
-              <button type="button" onClick={() => onNavigate('/about')} className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer">About</button>
-              <button type="button" onClick={() => onNavigate('/projects')} className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer">Projects</button>
-              <button type="button" onClick={() => onNavigate('/experience')} className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer">Experience</button>
-              <button type="button" onClick={() => onNavigate('/skills')} className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer">Skills</button>
+              {credentialLinks.map((l) => (
+                <button
+                  key={l.href}
+                  type="button"
+                  onClick={() => onNavigate(l.href)}
+                  className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
+                >
+                  {l.label}
+                </button>
+              ))}
             </div>
           </div>
 
-          <div className="md:col-span-2 space-y-3">
-            <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">More</p>
-            <div className="flex flex-col gap-2 items-start text-sm text-slate-600 dark:text-slate-400">
-              {settings.showCertifications && (
-                <button type="button" onClick={() => onNavigate('/certifications')} className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer">Certifications</button>
-              )}
-              {settings.showCommunity && (
-                <button type="button" onClick={() => onNavigate('/community')} className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer">Community</button>
-              )}
-              {settings.showBlog && (
-                <button type="button" onClick={() => onNavigate('/blog')} className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer">Blog</button>
-              )}
-              <button type="button" onClick={() => onNavigate('/contact')} className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer">Contact</button>
-            </div>
-          </div>
-
-          <div className="md:col-span-2 space-y-3">
+          <div className="lg:col-span-2 space-y-3">
             <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Connect</p>
             <div className="flex flex-col gap-2 items-start text-sm text-slate-600 dark:text-slate-400">
               {email && (
-                <a href={`mailto:${email}`} className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">Email</a>
+                <a href={`mailto:${email}`} className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">
+                  Email
+                </a>
               )}
               {github && (
-                <a href={github} target="_blank" rel="noopener noreferrer" className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">GitHub</a>
+                <a href={github} target="_blank" rel="noopener noreferrer" className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">
+                  GitHub
+                </a>
               )}
               {linkedin && (
-                <a href={linkedin} target="_blank" rel="noopener noreferrer" className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">LinkedIn</a>
+                <a href={linkedin} target="_blank" rel="noopener noreferrer" className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">
+                  LinkedIn
+                </a>
               )}
               {xUrl && (
-                <a href={xUrl} target="_blank" rel="noopener noreferrer" className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">X</a>
+                <a href={xUrl} target="_blank" rel="noopener noreferrer" className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">
+                  X
+                </a>
               )}
+              <a href="/rss.xml" target="_blank" rel="noopener noreferrer" className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">
+                RSS Feed
+              </a>
             </div>
           </div>
         </div>

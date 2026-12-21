@@ -21,6 +21,17 @@ import {
   communityActivitySchema,
   blogCategorySchema,
   blogPostSchema,
+  serviceSchema,
+  speakingTopicSchema,
+  speakingEventSchema,
+  pricingPackageSchema,
+  clientSchema,
+  testimonialSchema,
+  codingProfileSchema,
+  startupSchema,
+  teamMemberSchema,
+  pageSettingSchema,
+  navigationSettingSchema,
   contentStatusSchema,
 } from './src/shared/validation.ts';
 import {
@@ -30,7 +41,12 @@ import {
   isSameOriginRequest,
   type SessionRequest,
 } from './server/auth.ts';
-import { PortfolioStore, ConflictError, type ManagedCollectionName } from './server/store.ts';
+import {
+  PortfolioStore,
+  ConflictError,
+  type ManagedCollectionName,
+  type SortableCollectionName,
+} from './server/store.ts';
 import { syncBus } from './server/syncBus.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -50,6 +66,152 @@ if (!fs.existsSync(UPLOAD_DIR)) {
 const authManager = new AdminAuthManager(DATA_DIR);
 const store = new PortfolioStore(DATA_DIR);
 
+function loadOrCreatePreviewKey(dataDir: string): string {
+  const keyPath = path.join(dataDir, 'preview.key');
+  try {
+    if (fs.existsSync(keyPath)) {
+      const existing = fs.readFileSync(keyPath, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+  } catch {
+    // regenerate below
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.writeFileSync(keyPath, generated, { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // fall back to ephemeral in-memory key
+  }
+  return generated;
+}
+
+const PREVIEW_KEY = process.env.PREVIEW_TOKEN_SECRET || loadOrCreatePreviewKey(DATA_DIR);
+const PREVIEW_TTL_MS = 30 * 60 * 1000;
+
+function signPreviewToken(collection: 'projects' | 'blogPosts', id: string): { token: string; expiresAt: string } {
+  const exp = Date.now() + PREVIEW_TTL_MS;
+  const payloadB64 = Buffer.from(JSON.stringify({ c: collection, id, exp })).toString('base64url');
+  const sig = crypto.createHmac('sha256', PREVIEW_KEY).update(payloadB64).digest('base64url');
+  return { token: `${payloadB64}.${sig}`, expiresAt: new Date(exp).toISOString() };
+}
+
+function verifyPreviewToken(
+  token: string,
+  expectedCollection: 'projects' | 'blogPosts',
+): { id: string } | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return null;
+  const expectedSig = crypto.createHmac('sha256', PREVIEW_KEY).update(payloadB64).digest('base64url');
+  const sigBuf = Buffer.from(sigB64);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      c?: string;
+      id?: string;
+      exp?: number;
+    };
+    if (parsed.c !== expectedCollection || typeof parsed.id !== 'string' || typeof parsed.exp !== 'number') {
+      return null;
+    }
+    if (Date.now() > parsed.exp) return null;
+    return { id: parsed.id };
+  } catch {
+    return null;
+  }
+}
+
+const backupRestoreSchema = z.object({
+  profile: profileSchema,
+  settings: websiteSettingsSchema,
+  experiences: z.array(experienceSchema.passthrough()).max(200),
+  projects: z.array(projectSchema.passthrough()).max(200),
+  certifications: z.array(certificationSchema.passthrough()).max(200),
+  skills: z.array(skillSchema.passthrough()).max(200),
+  communityActivities: z.array(communityActivitySchema.passthrough()).max(200),
+  blogCategories: z.array(blogCategorySchema.passthrough()).max(100),
+  blogPosts: z.array(blogPostSchema.passthrough()).max(300),
+  services: z.array(serviceSchema.passthrough()).max(200).optional(),
+  speakingTopics: z.array(speakingTopicSchema.passthrough()).max(200).optional(),
+  speakingEvents: z.array(speakingEventSchema.passthrough()).max(200).optional(),
+  pricingPackages: z.array(pricingPackageSchema.passthrough()).max(100).optional(),
+  clients: z.array(clientSchema.passthrough()).max(200).optional(),
+  testimonials: z.array(testimonialSchema.passthrough()).max(200).optional(),
+  codingProfiles: z.array(codingProfileSchema.passthrough()).max(100).optional(),
+  startups: z.array(startupSchema.passthrough()).max(100).optional(),
+  teamMembers: z.array(teamMemberSchema.passthrough()).max(200).optional(),
+  pageSettings: z.array(pageSettingSchema.passthrough()).max(100).optional(),
+  navigationSettings: z.array(navigationSettingSchema.passthrough()).max(100).optional(),
+  contactMessages: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
+  mediaFiles: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
+});
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function escapeXml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function injectSeoMeta(
+  html: string,
+  meta: { title: string; description: string; ogImage: string; canonicalUrl: string; ogType: 'website' | 'article' },
+): string {
+  const safeTitle = escapeHtml(meta.title);
+  const safeDesc = escapeHtml(meta.description);
+  const safeUrl = escapeHtml(meta.canonicalUrl);
+  const safeImg = meta.ogImage ? escapeHtml(meta.ogImage) : '';
+
+  let next = html
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`)
+    .replace(
+      /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="description" content="${safeDesc}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:type"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:type" content="${meta.ogType}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:title" content="${safeTitle}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:description" content="${safeDesc}" />`,
+    )
+    .replace(
+      /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:title" content="${safeTitle}" />`,
+    )
+    .replace(
+      /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:description" content="${safeDesc}" />`,
+    );
+
+  const extraTags: string[] = [`<link rel="canonical" href="${safeUrl}" />`, `<meta property="og:url" content="${safeUrl}" />`];
+  if (safeImg) {
+    extraTags.push(`<meta property="og:image" content="${safeImg}" />`);
+    extraTags.push(`<meta name="twitter:image" content="${safeImg}" />`);
+  }
+  return next.replace('</head>', `    ${extraTags.join('\n    ')}\n  </head>`);
+}
+
 const ALLOWED_MIME_EXTENSIONS = new Map<string, string[]>([
   ['image/jpeg', ['.jpg', '.jpeg']],
   ['image/png', ['.png']],
@@ -66,6 +228,17 @@ const READABLE_COLLECTIONS = new Set<ManagedCollectionName>([
   'communityActivities',
   'blogCategories',
   'blogPosts',
+  'services',
+  'speakingTopics',
+  'speakingEvents',
+  'pricingPackages',
+  'clients',
+  'testimonials',
+  'codingProfiles',
+  'startups',
+  'teamMembers',
+  'pageSettings',
+  'navigationSettings',
   'contactMessages',
   'mediaFiles',
   'notifications',
@@ -80,6 +253,17 @@ const CONTENT_SCHEMA_MAP: Record<string, z.ZodTypeAny> = {
   communityActivities: communityActivitySchema,
   blogCategories: blogCategorySchema,
   blogPosts: blogPostSchema,
+  services: serviceSchema,
+  speakingTopics: speakingTopicSchema,
+  speakingEvents: speakingEventSchema,
+  pricingPackages: pricingPackageSchema,
+  clients: clientSchema,
+  testimonials: testimonialSchema,
+  codingProfiles: codingProfileSchema,
+  startups: startupSchema,
+  teamMembers: teamMemberSchema,
+  pageSettings: pageSettingSchema,
+  navigationSettings: navigationSettingSchema,
 };
 
 const loginPasswordSchema = z.object({
@@ -129,7 +313,20 @@ const externalMediaSchema = z.object({
       { message: 'URL must start with https://, http://, or /' },
     ),
   mimeType: z.string().trim().min(1).max(120),
-  category: z.enum(['profile', 'project', 'certificate', 'blog', 'general']).default('general'),
+  category: z
+    .enum([
+      'profile',
+      'project',
+      'certificate',
+      'blog',
+      'service',
+      'speaker',
+      'client',
+      'startup',
+      'team',
+      'general',
+    ])
+    .default('general'),
   altText: z.string().trim().max(240).optional().default(''),
 });
 
@@ -249,7 +446,14 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json({ limit: '200kb' }));
+  const jsonDefault = express.json({ limit: '200kb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/admin/restore') {
+      next();
+      return;
+    }
+    jsonDefault(req, res, next);
+  });
 
   const csrfGuard = authManager.requireCsrf(allowedOrigins);
   const preAuthCsrfGuard = (req: Request, res: Response, next: NextFunction): void => {
@@ -542,6 +746,78 @@ async function startServer() {
     res.type('application/json').send(json);
   });
 
+  // Private draft preview endpoint (requires valid signed preview token OR authenticated admin cookie)
+  app.get('/api/preview/:collection/:slug', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+
+    const collection = String(req.params.collection);
+    const slug = String(req.params.slug);
+    if (collection !== 'projects' && collection !== 'blogPosts') {
+      res.status(404).json({ error: 'Preview not supported for this resource.' });
+      return;
+    }
+
+    const token = String(req.query.token || '');
+    const tokenPayload = token ? verifyPreviewToken(token, collection) : null;
+    const adminSession = authManager.getSessionFromRequest(req);
+
+    if (!tokenPayload && !adminSession) {
+      res.status(401).json({ error: 'A valid preview link or admin session is required.' });
+      return;
+    }
+
+    const record = tokenPayload
+      ? store.getRecordById(collection, tokenPayload.id)
+      : store.getRecordBySlug(collection, slug);
+
+    if (!record) {
+      res.status(404).json({ error: 'Preview record not found.' });
+      return;
+    }
+
+    if (tokenPayload && record.slug !== slug) {
+      res.status(403).json({ error: 'Preview token does not match this item.' });
+      return;
+    }
+
+    res.json({ item: record, isPreview: true });
+  });
+
+  // Anonymous, privacy-friendly view counter for published projects & articles
+  app.get('/api/analytics/view/:collection/:slug', (req, res) => {
+    const collection = String(req.params.collection);
+    const slug = String(req.params.slug);
+    if (collection !== 'projects' && collection !== 'blogPosts') {
+      res.status(400).json({ error: 'Unsupported resource.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ views: store.getViewCount(collection, slug) });
+  });
+
+  const viewLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+
+  app.post('/api/analytics/view', viewLimiter, (req, res) => {
+    const collection = String(req.body?.collection || '');
+    const slug = String(req.body?.slug || '').trim();
+    if ((collection !== 'projects' && collection !== 'blogPosts') || !/^[a-z0-9-]{1,200}$/.test(slug)) {
+      res.status(400).json({ error: 'Invalid view target.' });
+      return;
+    }
+    const views = store.recordView(collection, slug);
+    if (views === null) {
+      res.status(404).json({ error: 'Published item not found.' });
+      return;
+    }
+    res.json({ views });
+  });
+
   app.post('/api/contact', contactLimiter, (req, res) => {
     const parsed = contactSubmissionSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -585,6 +861,62 @@ async function startServer() {
     const count = store.seedStarterContent();
     res.json({ ok: true, count });
   });
+
+  // Generate short-lived signed draft preview URL for a project or blog post
+  app.post('/api/admin/preview-token', authManager.requireAdminSession, csrfGuard, (req, res) => {
+    const collection = String(req.body?.collection || '');
+    const id = String(req.body?.id || '');
+    if ((collection !== 'projects' && collection !== 'blogPosts') || !isSafeRecordId(id)) {
+      res.status(400).json({ error: 'Invalid preview target.' });
+      return;
+    }
+    const record = store.getRecordById(collection, id);
+    if (!record) {
+      res.status(404).json({ error: 'Record not found.' });
+      return;
+    }
+    const { token, expiresAt } = signPreviewToken(collection, id);
+    const routePrefix = collection === 'projects' ? '/projects' : '/blog';
+    const previewPath = `${routePrefix}/${encodeURIComponent(record.slug)}?preview=${encodeURIComponent(token)}`;
+    res.json({ token, previewPath, expiresAt, slug: record.slug, status: record.status });
+  });
+
+  // Download full database JSON backup snapshot
+  app.get('/api/admin/backup', authManager.requireAdminSession, (_req, res) => {
+    const snapshot = store.exportSnapshot();
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="portfolio-backup-${dateStamp}.json"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(JSON.stringify(snapshot, null, 2));
+  });
+
+  // Restore full database JSON backup snapshot (up to 2 MB)
+  app.post(
+    '/api/admin/restore',
+    express.json({ limit: '2mb' }),
+    authManager.requireAdminSession,
+    csrfGuard,
+    (req, res) => {
+      const parsed = backupRestoreSchema.safeParse(req.body);
+      if (!parsed.success) {
+        const firstIssue = parsed.error.issues[0];
+        res.status(400).json({
+          error: `Invalid backup file: ${firstIssue ? `${firstIssue.path.join('.')} — ${firstIssue.message}` : 'Schema mismatch.'}`,
+        });
+        return;
+      }
+      try {
+        const result = store.restoreSnapshot(
+          parsed.data as unknown as Parameters<typeof store.restoreSnapshot>[0],
+        );
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        console.error('Backup restore error:', err);
+        res.status(500).json({ error: 'Failed to restore database snapshot.' });
+      }
+    },
+  );
 
   app.get('/api/admin/profile', authManager.requireAdminSession, (_req, res) => {
     res.json(store.getProfile());
@@ -690,7 +1022,13 @@ async function startServer() {
   app.patch('/api/admin/collections/:name/:id/status', authManager.requireAdminSession, csrfGuard, (req, res) => {
     const name = String(req.params.name);
     const id = String(req.params.id);
-    if (!CONTENT_SCHEMA_MAP[name] || name === 'blogCategories' || !isSafeRecordId(id)) {
+    if (
+      !CONTENT_SCHEMA_MAP[name] ||
+      name === 'blogCategories' ||
+      name === 'pageSettings' ||
+      name === 'navigationSettings' ||
+      !isSafeRecordId(id)
+    ) {
       res.status(400).json({ error: 'Status updates are not supported for this resource.' });
       return;
     }
@@ -714,12 +1052,59 @@ async function startServer() {
     res.json(updated);
   });
 
+  app.post('/api/admin/collections/:name/reorder', authManager.requireAdminSession, csrfGuard, (req, res) => {
+    const name = String(req.params.name);
+    const sortable: SortableCollectionName[] = [
+      'experiences',
+      'projects',
+      'certifications',
+      'skills',
+      'communityActivities',
+      'services',
+      'speakingTopics',
+      'speakingEvents',
+      'pricingPackages',
+      'clients',
+      'testimonials',
+      'codingProfiles',
+      'startups',
+      'teamMembers',
+      'pageSettings',
+      'navigationSettings',
+    ];
+    if (!sortable.includes(name as SortableCollectionName)) {
+      res.status(400).json({ error: 'Reordering is not supported for this collection.' });
+      return;
+    }
+    const orderedIds = Array.isArray(req.body?.orderedIds)
+      ? req.body.orderedIds.filter((x: unknown): x is string => typeof x === 'string' && isSafeRecordId(x))
+      : [];
+    if (orderedIds.length === 0) {
+      res.status(400).json({ error: 'No valid IDs provided.' });
+      return;
+    }
+    const changed = store.reorderCollection(name as SortableCollectionName, orderedIds);
+    res.json({ ok: true, changed });
+  });
+
   app.delete('/api/admin/collections/:name/:id', authManager.requireAdminSession, csrfGuard, (req, res) => {
     const name = String(req.params.name) as ManagedCollectionName;
     const id = String(req.params.id);
     if (!READABLE_COLLECTIONS.has(name) || name === 'auditLogs' || !isSafeRecordId(id)) {
       res.status(400).json({ error: 'Deletion not allowed for this resource.' });
       return;
+    }
+    if (name === 'pageSettings') {
+      const existingPages = store.listCollection('pageSettings', false, 200) as Array<{
+        id?: string;
+        isSystemProtected?: boolean;
+        slug?: string;
+      }>;
+      const target = existingPages.find((p) => p.id === id);
+      if (target?.isSystemProtected || target?.slug === '/' || target?.slug === '/contact' || target?.slug === '/admin') {
+        res.status(403).json({ error: 'Essential system routes cannot be deleted.' });
+        return;
+      }
     }
     const label = String(req.query.label || id).slice(0, 160);
     const result = store.deleteContent(name, id, label);
@@ -842,8 +1227,30 @@ async function startServer() {
       }
 
       const categoryRaw = String(req.body?.category || 'general');
-      const category = ['profile', 'project', 'certificate', 'blog', 'general'].includes(categoryRaw)
-        ? (categoryRaw as 'profile' | 'project' | 'certificate' | 'blog' | 'general')
+      const allowedMediaCats = [
+        'profile',
+        'project',
+        'certificate',
+        'blog',
+        'service',
+        'speaker',
+        'client',
+        'startup',
+        'team',
+        'general',
+      ];
+      const category = allowedMediaCats.includes(categoryRaw)
+        ? (categoryRaw as
+            | 'profile'
+            | 'project'
+            | 'certificate'
+            | 'blog'
+            | 'service'
+            | 'speaker'
+            | 'client'
+            | 'startup'
+            | 'team'
+            | 'general')
         : 'general';
       const altText = String(req.body?.altText || '').slice(0, 240);
 
@@ -924,23 +1331,14 @@ async function startServer() {
   app.get('/sitemap.xml', (req, res) => {
     const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
     const blogRoutes = store.getPublishedBlogSlugs().map((slug) => `/blog/${slug}`);
-    const routes = [
-      '/',
-      '/about',
-      '/experience',
-      '/projects',
-      '/certifications',
-      '/skills',
-      '/community',
-      '/blog',
-      '/contact',
-      ...blogRoutes,
-    ];
+    const projectRoutes = store.getPublishedProjectSlugs().map((slug) => `/projects/${slug}`);
+    const baseRoutes = store.getEnabledPageRoutes();
+    const routes = Array.from(new Set([...baseRoutes, ...projectRoutes, ...blogRoutes]));
     const lastmod = new Date().toISOString().split('T')[0];
     const urls = routes
       .map(
         (route) =>
-          `  <url>\n    <loc>${baseUrl}${route}</loc>\n    <lastmod>${lastmod}</lastmod>\n    <changefreq>${route === '/' || route.startsWith('/blog') ? 'weekly' : 'monthly'}</changefreq>\n    <priority>${route === '/' ? '1.0' : '0.8'}</priority>\n  </url>`,
+          `  <url>\n    <loc>${baseUrl}${route}</loc>\n    <lastmod>${lastmod}</lastmod>\n    <changefreq>${route === '/' || route.startsWith('/blog') || route.startsWith('/projects') ? 'weekly' : 'monthly'}</changefreq>\n    <priority>${route === '/' ? '1.0' : '0.8'}</priority>\n  </url>`,
       )
       .join('\n');
 
@@ -950,6 +1348,49 @@ async function startServer() {
       .send(
         `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>`,
       );
+  });
+
+  // Dynamic RSS 2.0 feed for published blog posts
+  app.get('/rss.xml', (req, res) => {
+    const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+    const profile = store.getProfile();
+    const settings = store.getSettings();
+    const posts = store.getPublishedBlogPosts();
+    const itemsXml = posts
+      .map((post) => {
+        const url = `${baseUrl}/blog/${encodeURIComponent(post.slug)}`;
+        const pubDate = post.publishedAt ? new Date(`${post.publishedAt}T00:00:00Z`).toUTCString() : new Date().toUTCString();
+        return [
+          '    <item>',
+          `      <title>${escapeXml(post.title)}</title>`,
+          `      <link>${escapeXml(url)}</link>`,
+          `      <guid isPermaLink="true">${escapeXml(url)}</guid>`,
+          `      <description>${escapeXml(post.excerpt)}</description>`,
+          `      <category>${escapeXml(post.categoryName)}</category>`,
+          `      <pubDate>${escapeXml(pubDate)}</pubDate>`,
+          '    </item>',
+        ].join('\n');
+      })
+      .join('\n');
+
+    const rss = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">',
+      '  <channel>',
+      `    <title>${escapeXml(`${profile.fullName} — Technical Writing`)}</title>`,
+      `    <link>${escapeXml(`${baseUrl}/blog`)}</link>`,
+      `    <description>${escapeXml(settings.metaDescription || profile.shortBio)}</description>`,
+      '    <language>en</language>',
+      `    <atom:link href="${escapeXml(`${baseUrl}/rss.xml`)}" rel="self" type="application/rss+xml" />`,
+      itemsXml,
+      '  </channel>',
+      '</rss>',
+    ].join('\n');
+
+    res
+      .setHeader('Cache-Control', 'no-cache, must-revalidate')
+      .type('application/rss+xml')
+      .send(rss);
   });
 
   // API error handler (never leaks stack traces)
@@ -973,18 +1414,46 @@ async function startServer() {
     res.status(500).json({ error: 'Internal server error.' });
   });
 
-  // Mount Vite dev middleware or serve static production build
+  const isPublicHtmlRoute = (p: string): boolean =>
+    p === '/' ||
+    /^\/(about|services|experience|speaking|pricing|clients|certificates|certifications|coding-profiles|startups|team|projects|skills|community|blog|contact)(\/[^.]+)?$/.test(
+      p,
+    );
+
+  // Mount Vite dev middleware or serve static production build with SSR OpenGraph injection
   if (!IS_PROD) {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
+    app.get('*', async (req, res, next) => {
+      if (req.path.startsWith('/api/') || !isPublicHtmlRoute(req.path)) {
+        return next();
+      }
+      try {
+        const baseUrl = process.env.APP_URL || `${req.protocol}://${req.get('host')}`;
+        const rawHtml = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const withMeta = injectSeoMeta(transformed, store.getSeoMetaForPath(req.path, baseUrl));
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(withMeta);
+      } catch (err) {
+        next(err);
+      }
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
+    const indexHtml = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
     app.use(express.static(distDir, { index: false }));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/admin')) {
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(indexHtml);
+        return;
+      }
+      const baseUrl = process.env.APP_URL || `${req.protocol}://${req.get('host')}`;
+      const withMeta = injectSeoMeta(indexHtml, store.getSeoMetaForPath(req.path, baseUrl));
+      res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(withMeta);
     });
   }
 

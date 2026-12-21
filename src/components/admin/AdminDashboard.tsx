@@ -26,12 +26,23 @@ import {
   Lock,
   Eye,
   EyeOff,
+  Wrench,
+  Mic,
+  CalendarDays,
+  CreditCard,
+  Building2,
+  MessageSquareQuote,
+  Code2,
+  Rocket,
+  UserPlus,
+  LayoutList,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useTheme } from '../../context/ThemeContext.tsx';
 import { AdminOverview } from './AdminOverview.tsx';
 import { ProfileManagerPanel, SettingsAndSeoPanel } from './ProfileAndSettingsPanels.tsx';
 import { ContentCrudPanel } from './ContentCrudPanels.tsx';
+import { PageAndNavManagerPanel } from './PageAndNavManagerPanel.tsx';
 import {
   ContactMessagesPanel,
   MediaLibraryPanel,
@@ -42,11 +53,21 @@ import {
 
 type AdminTab =
   | 'overview'
+  | 'pages'
   | 'profile'
   | 'about'
+  | 'services'
   | 'experiences'
+  | 'speakingTopics'
+  | 'speakingEvents'
+  | 'pricingPackages'
+  | 'clients'
+  | 'testimonials'
   | 'projects'
   | 'certifications'
+  | 'codingProfiles'
+  | 'startups'
+  | 'teamMembers'
   | 'skills'
   | 'community'
   | 'blog'
@@ -62,16 +83,33 @@ type AdminTab =
 const NAV_GROUPS = [
   {
     heading: 'Overview',
-    items: [{ id: 'overview' as AdminTab, label: 'Dashboard', icon: LayoutDashboard }],
+    items: [
+      { id: 'overview' as AdminTab, label: 'Dashboard', icon: LayoutDashboard },
+      { id: 'pages' as AdminTab, label: 'Pages & Nav', icon: LayoutList },
+    ],
   },
   {
-    heading: 'Portfolio Content',
+    heading: 'Brand & Services',
     items: [
       { id: 'profile' as AdminTab, label: 'Profile', icon: User },
       { id: 'about' as AdminTab, label: 'About', icon: FileText },
+      { id: 'services' as AdminTab, label: 'Services', icon: Wrench },
+      { id: 'pricingPackages' as AdminTab, label: 'Pricing', icon: CreditCard },
+      { id: 'speakingTopics' as AdminTab, label: 'Speaking Topics', icon: Mic },
+      { id: 'speakingEvents' as AdminTab, label: 'Speaking Events', icon: CalendarDays },
+      { id: 'clients' as AdminTab, label: 'Clients', icon: Building2 },
+      { id: 'testimonials' as AdminTab, label: 'Testimonials', icon: MessageSquareQuote },
+    ],
+  },
+  {
+    heading: 'Portfolio & Ventures',
+    items: [
       { id: 'experiences' as AdminTab, label: 'Experience', icon: Briefcase },
       { id: 'projects' as AdminTab, label: 'Projects', icon: FolderKanban },
-      { id: 'certifications' as AdminTab, label: 'Certifications', icon: Award },
+      { id: 'startups' as AdminTab, label: 'Startups', icon: Rocket },
+      { id: 'teamMembers' as AdminTab, label: 'Team', icon: UserPlus },
+      { id: 'certifications' as AdminTab, label: 'Certificates', icon: Award },
+      { id: 'codingProfiles' as AdminTab, label: 'Coding Profiles', icon: Code2 },
       { id: 'skills' as AdminTab, label: 'Skills', icon: Cpu },
       { id: 'community' as AdminTab, label: 'Community', icon: Users },
       { id: 'blog' as AdminTab, label: 'Blog Posts', icon: BookOpen },
@@ -414,11 +452,41 @@ export function AdminDashboard({
               onPortfolioChanged={onPortfolioChanged}
             />
           )}
+          {activeTab === 'pages' && (
+            <PageAndNavManagerPanel actor={actor} canWrite={canWrite} onPortfolioChanged={onPortfolioChanged} />
+          )}
           {activeTab === 'profile' && (
             <ProfileManagerPanel mode="profile" actor={actor} canWrite={canWrite} onSaved={onPortfolioChanged} />
           )}
           {activeTab === 'about' && (
             <ProfileManagerPanel mode="about" actor={actor} canWrite={canWrite} onSaved={onPortfolioChanged} />
+          )}
+          {activeTab === 'services' && (
+            <ContentCrudPanel moduleKey="services" actor={actor} canWrite={canWrite} onPortfolioChanged={onPortfolioChanged} />
+          )}
+          {activeTab === 'speakingTopics' && (
+            <ContentCrudPanel moduleKey="speakingTopics" actor={actor} canWrite={canWrite} onPortfolioChanged={onPortfolioChanged} />
+          )}
+          {activeTab === 'speakingEvents' && (
+            <ContentCrudPanel moduleKey="speakingEvents" actor={actor} canWrite={canWrite} onPortfolioChanged={onPortfolioChanged} />
+          )}
+          {activeTab === 'pricingPackages' && (
+            <ContentCrudPanel moduleKey="pricingPackages" actor={actor} canWrite={canWrite} onPortfolioChanged={onPortfolioChanged} />
+          )}
+          {activeTab === 'clients' && (
+            <ContentCrudPanel moduleKey="clients" actor={actor} canWrite={canWrite} onPortfolioChanged={onPortfolioChanged} />
+          )}
+          {activeTab === 'testimonials' && (
+            <ContentCrudPanel moduleKey="testimonials" actor={actor} canWrite={canWrite} onPortfolioChanged={onPortfolioChanged} />
+          )}
+          {activeTab === 'codingProfiles' && (
+            <ContentCrudPanel moduleKey="codingProfiles" actor={actor} canWrite={canWrite} onPortfolioChanged={onPortfolioChanged} />
+          )}
+          {activeTab === 'startups' && (
+            <ContentCrudPanel moduleKey="startups" actor={actor} canWrite={canWrite} onPortfolioChanged={onPortfolioChanged} />
+          )}
+          {activeTab === 'teamMembers' && (
+            <ContentCrudPanel moduleKey="teamMembers" actor={actor} canWrite={canWrite} onPortfolioChanged={onPortfolioChanged} />
           )}
           {activeTab === 'experiences' && (
             <ContentCrudPanel moduleKey="experiences" actor={actor} canWrite={canWrite} onPortfolioChanged={onPortfolioChanged} />
