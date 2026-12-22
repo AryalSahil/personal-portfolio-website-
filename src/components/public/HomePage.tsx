@@ -4,7 +4,7 @@ import { SafeImage } from '../ui/SafeImage.tsx';
 import { SocialLinksStrip } from '../ui/SocialIcons.tsx';
 import { useHeroTimeline, useScrollReveals } from '../../hooks/useGsapAnimations.ts';
 import type { PublicPortfolioData } from '../../lib/dataService.ts';
-import { sanitizeHref } from '../../shared/validation.ts';
+import { getDisplayEmploymentType, sanitizeHref } from '../../shared/validation.ts';
 
 interface HomePageProps {
   data: PublicPortfolioData;
@@ -291,22 +291,32 @@ export function HomePage({ data, onNavigate }: HomePageProps) {
         </div>
 
         <div className="divide-y divide-slate-200 dark:divide-slate-800 border-b border-slate-200 dark:border-slate-800">
-          {featuredExperiences.map((exp) => (
-            <div key={exp.id} className="py-7 grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-              <div className="md:col-span-4 space-y-1">
-                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">{exp.organization}</p>
-                <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  {exp.isCurrent ? `${exp.startDate || 'Current'} — Present` : `${exp.startDate} — ${exp.endDate}`}
-                </p>
+          {featuredExperiences.map((exp) => {
+            const metaParts = [
+              getDisplayEmploymentType(exp),
+              exp.workplaceType || '',
+              exp.location || '',
+            ].filter(Boolean);
+            return (
+              <div key={exp.id} className="py-7 grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+                <div className="md:col-span-4 space-y-1">
+                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">{exp.organization}</p>
+                  <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {exp.isCurrent ? `${exp.startDate || 'Current'} — Present` : `${exp.startDate} — ${exp.endDate}`}
+                  </p>
+                  {metaParts.length > 0 && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400">{metaParts.join(' · ')}</p>
+                  )}
+                </div>
+                <div className="md:col-span-8 space-y-2">
+                  <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-100">{exp.title}</h3>
+                  <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
+                    {exp.description}
+                  </p>
+                </div>
               </div>
-              <div className="md:col-span-8 space-y-2">
-                <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-100">{exp.title}</h3>
-                <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
-                  {exp.description}
-                </p>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
 

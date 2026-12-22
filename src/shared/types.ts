@@ -1,6 +1,19 @@
 export type AdminRole = 'super_admin' | 'editor' | 'viewer';
 export type ContentStatus = 'draft' | 'published' | 'unpublished' | 'archived';
 export type RoleType = 'ambassador' | 'community' | 'volunteer' | 'education' | 'engineering';
+export type EmploymentType =
+  | 'Full-time'
+  | 'Part-time'
+  | 'Contract'
+  | 'Internship'
+  | 'Freelance'
+  | 'Self-employed'
+  | 'Temporary'
+  | 'Apprenticeship'
+  | 'Volunteer'
+  | 'Trainee'
+  | 'Other';
+export type WorkplaceType = 'Remote' | 'Hybrid' | 'On-site';
 export type SkillCategory = 'languages' | 'frontend' | 'backend' | 'databases' | 'cloud' | 'tools';
 export type SkillProficiency = 'core' | 'proficient' | 'familiar';
 export type MediaCategory =
@@ -79,6 +92,9 @@ export interface Experience {
   title: string;
   organization: string;
   roleType: RoleType;
+  employmentType?: EmploymentType | '';
+  customEmploymentType?: string;
+  workplaceType?: WorkplaceType | '';
   location: string;
   startDate: string;
   endDate: string;
@@ -88,6 +104,7 @@ export interface Experience {
   responsibilities?: string[];
   skills?: string[];
   logoUrl?: string;
+  companyWebsite?: string;
   verificationUrl: string;
   isFeatured: boolean;
   status: ContentStatus;

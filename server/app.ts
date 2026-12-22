@@ -12,6 +12,7 @@ import {
   contactSubmissionSchema,
   profileSchema,
   websiteSettingsSchema,
+  experienceBaseSchema,
   experienceSchema,
   projectSchema,
   certificationSchema,
@@ -141,7 +142,7 @@ function loadOrCreatePreviewKey(dataDir: string): string {
 const backupRestoreSchema = z.object({
   profile: profileSchema,
   settings: websiteSettingsSchema,
-  experiences: z.array(experienceSchema.passthrough()).max(200),
+  experiences: z.array(experienceBaseSchema.passthrough()).max(200),
   projects: z.array(projectSchema.passthrough()).max(200),
   certifications: z.array(certificationSchema.passthrough()).max(200),
   skills: z.array(skillSchema.passthrough()).max(200),

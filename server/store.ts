@@ -459,7 +459,19 @@ export class PortfolioStore {
               ...parsed.uploadSettings,
             }
           : { ...DEFAULT_UPLOAD_SETTINGS, updatedBy: ADMIN_ACTOR_UID, updatedAt: nowIso() },
-        experiences: Array.isArray(parsed.experiences) ? parsed.experiences : fallback.experiences,
+        experiences: Array.isArray(parsed.experiences)
+          ? parsed.experiences.map((exp) => ({
+              ...exp,
+              highlights: Array.isArray(exp.highlights) ? exp.highlights : [],
+              responsibilities: Array.isArray(exp.responsibilities) ? exp.responsibilities : [],
+              skills: Array.isArray(exp.skills) ? exp.skills : [],
+              employmentType: exp.employmentType ?? '',
+              customEmploymentType: exp.customEmploymentType ?? '',
+              workplaceType: exp.workplaceType ?? '',
+              companyWebsite: exp.companyWebsite ?? '',
+              location: exp.location ?? '',
+            }))
+          : fallback.experiences,
         projects: Array.isArray(parsed.projects) ? parsed.projects : fallback.projects,
         certifications: Array.isArray(parsed.certifications) ? parsed.certifications : [],
         skills: Array.isArray(parsed.skills) ? parsed.skills : fallback.skills,

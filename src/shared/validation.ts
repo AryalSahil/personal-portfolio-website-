@@ -105,24 +105,111 @@ const socialLinksSchema = z
   })
   .default({ github: '', linkedin: '', x: '', email: '', website: '' });
 
-export const experienceSchema = z.object({
-  title: z.string().trim().min(1).max(160),
-  organization: z.string().trim().min(1).max(160),
-  roleType: z.enum(['ambassador', 'community', 'volunteer', 'education', 'engineering']),
-  location: z.string().trim().max(120).default(''),
-  startDate: z.string().trim().max(40).default(''),
-  endDate: z.string().trim().max(40).default(''),
+export const EMPLOYMENT_TYPE_OPTIONS = [
+  'Full-time',
+  'Part-time',
+  'Contract',
+  'Internship',
+  'Freelance',
+  'Self-employed',
+  'Temporary',
+  'Apprenticeship',
+  'Volunteer',
+  'Trainee',
+  'Other',
+] as const;
+
+export const WORKPLACE_TYPE_OPTIONS = ['Remote', 'Hybrid', 'On-site'] as const;
+
+export const PUBLIC_EMPLOYMENT_FILTER_OPTIONS = [
+  'Full-time',
+  'Part-time',
+  'Contract',
+  'Internship',
+  'Freelance',
+  'Self-employed',
+  'Volunteer',
+  'Other',
+] as const;
+
+export function getDisplayEmploymentType(exp: {
+  employmentType?: string | null;
+  customEmploymentType?: string | null;
+}): string {
+  const emp = (exp.employmentType || '').trim();
+  if (!emp) return '';
+  if (emp === 'Other') {
+    return (exp.customEmploymentType || '').trim() || 'Other';
+  }
+  return emp;
+}
+
+export function getEmploymentFilterBucket(exp: {
+  employmentType?: string | null;
+}): string {
+  const emp = (exp.employmentType || '').trim();
+  if (!emp) return '';
+  if (
+    emp === 'Full-time' ||
+    emp === 'Part-time' ||
+    emp === 'Contract' ||
+    emp === 'Internship' ||
+    emp === 'Freelance' ||
+    emp === 'Self-employed' ||
+    emp === 'Volunteer'
+  ) {
+    return emp;
+  }
+  // Temporary, Apprenticeship, Trainee, Other map to "Other" in the condensed public filter bar
+  return 'Other';
+}
+
+export const experienceBaseSchema = z.object({
+  title: z.string().trim().min(1, 'Job/Position title is required').max(160),
+  organization: z.string().trim().min(1, 'Company/Organization name is required').max(160),
+  roleType: z
+    .enum(['ambassador', 'community', 'volunteer', 'education', 'engineering'])
+    .optional()
+    .default('community'),
+  employmentType: z.union([z.enum(EMPLOYMENT_TYPE_OPTIONS), z.literal('')]).optional().default(''),
+  customEmploymentType: z
+    .string()
+    .trim()
+    .max(80, 'Custom employment type must be 80 characters or fewer')
+    .optional()
+    .default(''),
+  workplaceType: z.union([z.enum(WORKPLACE_TYPE_OPTIONS), z.literal('')]).optional().default(''),
+  location: z.string().trim().max(120).optional().default(''),
+  startDate: z.string().trim().max(40).optional().default(''),
+  endDate: z.string().trim().max(40).optional().default(''),
   isCurrent: z.boolean().default(false),
-  description: z.string().trim().min(1).max(2500),
+  description: z.string().trim().min(1, 'Description is required').max(2500),
   highlights: z.array(z.string().trim().min(1).max(240)).max(8).default([]),
   responsibilities: z.array(z.string().trim().min(1).max(240)).max(10).optional().default([]),
   skills: z.array(z.string().trim().min(1).max(60)).max(12).optional().default([]),
   logoUrl: safeUrlSchema.optional().default(''),
-  verificationUrl: safeUrlSchema.default(''),
+  companyWebsite: safeUrlSchema.optional().default(''),
+  verificationUrl: safeUrlSchema.optional().default(''),
   isFeatured: z.boolean().default(false),
   status: contentStatusSchema.default('published'),
   sortOrder: z.number().int().min(0).max(9999).default(10),
 });
+
+export const experienceSchema = experienceBaseSchema
+  .superRefine((data, ctx) => {
+    if (data.employmentType === 'Other' && !data.customEmploymentType.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['customEmploymentType'],
+        message: 'Please enter a custom employment type when "Other" is selected.',
+      });
+    }
+  })
+  .transform((data) => ({
+    ...data,
+    customEmploymentType: data.employmentType === 'Other' ? data.customEmploymentType.trim() : '',
+    endDate: data.isCurrent ? '' : data.endDate,
+  }));
 
 export const projectSchema = z.object({
   title: z.string().trim().min(1).max(160),

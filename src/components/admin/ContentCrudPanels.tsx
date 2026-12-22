@@ -27,6 +27,9 @@ import {
   codingProfileSchema,
   startupSchema,
   teamMemberSchema,
+  EMPLOYMENT_TYPE_OPTIONS,
+  WORKPLACE_TYPE_OPTIONS,
+  getDisplayEmploymentType,
   toSlug,
 } from '../../shared/validation.ts';
 import type { ContentStatus, MediaCategory } from '../../shared/types.ts';
@@ -57,8 +60,12 @@ interface FieldSpec {
   label: string;
   type: 'text' | 'textarea' | 'select' | 'checkbox' | 'number' | 'lines' | 'csv';
   options?: string[];
+  optionLabels?: Record<string, string>;
+  placeholder?: string;
   required?: boolean;
   hint?: string;
+  visibleWhen?: (values: Record<string, unknown>) => boolean;
+  disabledWhen?: (values: Record<string, unknown>) => boolean;
 }
 
 interface ModuleConfig {
@@ -100,28 +107,88 @@ export const CRUD_MODULES: Record<CrudModuleKey, ModuleConfig> = {
     collection: 'experiences',
     title: 'Experience Management',
     singular: 'Experience',
-    subtitle: 'Manage verified roles, ambassador positions, and community involvement.',
+    subtitle: 'Manage roles, employment types, workplace settings, and community involvement.',
     hasStatus: true,
     hasFeatured: true,
     primaryField: 'title',
     secondaryField: 'organization',
-    defaults: { title: '', organization: '', roleType: 'ambassador', location: '', startDate: 'Current', endDate: 'Present', isCurrent: true, description: '', highlights: '', responsibilities: '', skills: '', logoUrl: '', verificationUrl: '', isFeatured: true, status: 'published', sortOrder: 10 },
+    defaults: {
+      title: '',
+      organization: '',
+      logoUrl: '',
+      employmentType: '',
+      customEmploymentType: '',
+      workplaceType: '',
+      location: '',
+      startDate: '',
+      endDate: '',
+      isCurrent: false,
+      description: '',
+      responsibilities: '',
+      skills: '',
+      companyWebsite: '',
+      sortOrder: 10,
+      status: 'published',
+      roleType: 'community',
+      highlights: '',
+      verificationUrl: '',
+      isFeatured: false,
+    },
     fields: [
-      { name: 'title', label: 'Role Title', type: 'text', required: true },
-      { name: 'organization', label: 'Organization', type: 'text', required: true },
-      { name: 'roleType', label: 'Role Type', type: 'select', options: ['ambassador', 'community', 'volunteer', 'education', 'engineering'] },
-      { name: 'location', label: 'Location', type: 'text' },
-      { name: 'startDate', label: 'Start Date', type: 'text' },
-      { name: 'endDate', label: 'End Date', type: 'text' },
-      { name: 'isCurrent', label: 'Currently active role', type: 'checkbox' },
-      { name: 'logoUrl', label: 'Organization Logo URL (optional)', type: 'text' },
+      { name: 'title', label: 'Job / Position Title', type: 'text', required: true, placeholder: 'e.g. Software Developer Intern' },
+      { name: 'organization', label: 'Company / Organization Name', type: 'text', required: true, placeholder: 'e.g. Acme Labs' },
+      { name: 'logoUrl', label: 'Company Logo (Upload or URL)', type: 'text', hint: 'Optional company or organization logo.' },
+      {
+        name: 'employmentType',
+        label: 'Employment Type',
+        type: 'select',
+        options: ['', ...EMPLOYMENT_TYPE_OPTIONS],
+        optionLabels: { '': '— Not specified —' },
+        hint: 'Leave unspecified if unknown for legacy records. Choose "Other" to enter a custom type.',
+      },
+      {
+        name: 'customEmploymentType',
+        label: 'Custom Employment Type',
+        type: 'text',
+        required: true,
+        placeholder: 'e.g. Visiting Fellow, Research Scholar',
+        hint: 'Required when Employment Type is set to Other.',
+        visibleWhen: (values) => values.employmentType === 'Other',
+      },
+      {
+        name: 'workplaceType',
+        label: 'Workplace Location Type',
+        type: 'select',
+        options: ['', ...WORKPLACE_TYPE_OPTIONS],
+        optionLabels: { '': '— Not specified —' },
+        hint: 'Keep separate from physical location (e.g. Remote does not automatically imply Worldwide).',
+      },
+      {
+        name: 'location',
+        label: 'Physical Location',
+        type: 'text',
+        placeholder: 'e.g. Guwahati, Assam, India · Bengaluru, India · Worldwide',
+        hint: 'Optional city, state, country, or custom location.',
+      },
+      { name: 'startDate', label: 'Start Date', type: 'text', placeholder: 'e.g. January 2027' },
+      {
+        name: 'endDate',
+        label: 'End Date',
+        type: 'text',
+        placeholder: 'e.g. June 2027',
+        hint: 'Leave blank while "Currently Working Here" is enabled.',
+        disabledWhen: (values) => Boolean(values.isCurrent),
+      },
+      { name: 'isCurrent', label: 'Currently Working Here', type: 'checkbox' },
       { name: 'description', label: 'Description', type: 'textarea', required: true },
       { name: 'responsibilities', label: 'Responsibilities (one per line, max 10)', type: 'lines' },
+      { name: 'skills', label: 'Skills (comma separated, max 12)', type: 'csv', placeholder: 'React, TypeScript, Node.js' },
+      { name: 'companyWebsite', label: 'Company Website', type: 'text', placeholder: 'https://company.com' },
+      { name: 'sortOrder', label: 'Display Order', type: 'number' },
+      { name: 'status', label: 'Publication Status', type: 'select', options: ['published', 'draft', 'unpublished', 'archived'] },
+      { name: 'roleType', label: 'Role Category (legacy grouping)', type: 'select', options: ['ambassador', 'community', 'volunteer', 'education', 'engineering'] },
       { name: 'highlights', label: 'Highlights (one per line, max 8)', type: 'lines' },
-      { name: 'skills', label: 'Skills Applied (comma separated, max 12)', type: 'csv' },
-      { name: 'verificationUrl', label: 'Verification URL', type: 'text' },
-      { name: 'status', label: 'Status', type: 'select', options: ['published', 'draft', 'unpublished', 'archived'] },
-      { name: 'sortOrder', label: 'Sort Order', type: 'number' },
+      { name: 'verificationUrl', label: 'Verification URL (optional)', type: 'text', placeholder: 'https://...' },
       { name: 'isFeatured', label: 'Feature on homepage', type: 'checkbox' },
     ],
     validate: (raw) => {
@@ -1125,7 +1192,18 @@ export function ContentCrudPanel({
                       {String(row[cfg.primaryField] || '')}
                     </td>
                     <td className="px-5 py-3 text-slate-500 dark:text-slate-400 max-w-xs truncate">
-                      {String(row[cfg.secondaryField] || '')}
+                      {cfg.collection === 'experiences'
+                        ? [
+                            String(row.organization || ''),
+                            getDisplayEmploymentType({
+                              employmentType: String(row.employmentType || ''),
+                              customEmploymentType: String(row.customEmploymentType || ''),
+                            }),
+                            String(row.workplaceType || ''),
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : String(row[cfg.secondaryField] || '')}
                     </td>
                     {cfg.hasStatus && (
                       <td className="px-5 py-3"><StatusText status={String(row.status || 'draft')} /></td>
@@ -1279,6 +1357,10 @@ export function ContentCrudPanel({
               </div>
             )}
             {cfg.fields.map((field) => {
+              if (field.visibleWhen && !field.visibleWhen(editing.values)) {
+                return null;
+              }
+              const fieldDisabled = !canWrite || Boolean(field.disabledWhen?.(editing.values));
               const val = editing.values[field.name];
               if (field.type === 'checkbox') {
                 return (
@@ -1286,8 +1368,18 @@ export function ContentCrudPanel({
                     <input
                       type="checkbox"
                       checked={Boolean(val)}
-                      disabled={!canWrite}
-                      onChange={(e) => setEditing({ ...editing, values: { ...editing.values, [field.name]: e.target.checked } })}
+                      disabled={fieldDisabled}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setEditing((prev) => {
+                          if (!prev) return prev;
+                          const nextValues = { ...prev.values, [field.name]: checked };
+                          if (cfg.collection === 'experiences' && field.name === 'isCurrent' && checked) {
+                            nextValues.endDate = '';
+                          }
+                          return { ...prev, values: nextValues };
+                        });
+                      }}
                       className="w-4 h-4 rounded accent-blue-600"
                     />
                     <span>{field.label}</span>
@@ -1300,11 +1392,23 @@ export function ContentCrudPanel({
                     <select
                       className={inputClass}
                       value={String(val ?? '')}
-                      disabled={!canWrite}
-                      onChange={(e) => setEditing({ ...editing, values: { ...editing.values, [field.name]: e.target.value } })}
+                      disabled={fieldDisabled}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setEditing((prev) => {
+                          if (!prev) return prev;
+                          const nextValues = { ...prev.values, [field.name]: nextVal };
+                          if (cfg.collection === 'experiences' && field.name === 'employmentType' && nextVal !== 'Other') {
+                            nextValues.customEmploymentType = '';
+                          }
+                          return { ...prev, values: nextValues };
+                        });
+                      }}
                     >
                       {(field.options || []).map((opt) => (
-                        <option key={opt} value={opt}>{opt}</option>
+                        <option key={opt || '__empty'} value={opt}>
+                          {field.optionLabels?.[opt] ?? opt}
+                        </option>
                       ))}
                     </select>
                   </Field>
@@ -1407,9 +1511,10 @@ export function ContentCrudPanel({
                 <Field key={field.name} label={field.label} hint={field.hint}>
                   <input
                     type={field.type === 'number' ? 'number' : 'text'}
-                    className={inputClass}
+                    className={`${inputClass} ${fieldDisabled && field.name === 'endDate' ? 'opacity-55 cursor-not-allowed' : ''}`}
                     value={String(val ?? '')}
-                    disabled={!canWrite}
+                    placeholder={fieldDisabled && field.name === 'endDate' ? 'Present (Currently Working Here)' : field.placeholder}
+                    disabled={fieldDisabled}
                     onChange={(e) =>
                       setEditing({
                         ...editing,
