@@ -211,6 +211,155 @@ export const experienceSchema = experienceBaseSchema
     endDate: data.isCurrent ? '' : data.endDate,
   }));
 
+const yearStringSchema = z
+  .string()
+  .trim()
+  .max(4)
+  .refine((v) => !v || /^(19|20|21)\d{2}$/.test(v), {
+    message: 'Enter a valid 4-digit year (e.g. 2026)',
+  })
+  .optional()
+  .default('');
+
+const monthStringSchema = z
+  .string()
+  .trim()
+  .max(2)
+  .refine((v) => !v || /^(0[1-9]|1[0-2])$/.test(v), {
+    message: 'Select a valid month (01–12)',
+  })
+  .optional()
+  .default('');
+
+export const educationDocumentSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  title: z.string().trim().min(1, 'Document title is required').max(160),
+  url: safeUrlSchema.refine((v) => v.trim().length > 0, {
+    message: 'Document URL is required',
+  }),
+  mimeType: z.string().trim().max(120).optional().default(''),
+  issueDate: z.string().trim().max(40).optional().default(''),
+  verificationUrl: safeUrlSchema.optional().default(''),
+  isPublic: z.boolean().default(false),
+});
+
+export const educationBaseSchema = z.object({
+  institutionName: z.string().trim().min(1, 'Institution name is required').max(200),
+  institutionType: z.string().trim().max(80).optional().default(''),
+  institutionLogo: safeUrlSchema.optional().default(''),
+  institutionWebsite: safeUrlSchema.optional().default(''),
+  department: z.string().trim().max(160).optional().default(''),
+  city: z.string().trim().max(80).optional().default(''),
+  state: z.string().trim().max(80).optional().default(''),
+  country: z.string().trim().max(80).optional().default(''),
+  location: z.string().trim().max(200).optional().default(''),
+  educationLevel: z.enum([
+    'Primary Education',
+    'Secondary Education',
+    'Higher Secondary Education',
+    'Diploma',
+    'Undergraduate',
+    'Postgraduate',
+    'Doctorate / PhD',
+    'Professional Certification',
+    'Other',
+  ]),
+  customEducationLevel: z.string().trim().max(80).optional().default(''),
+  degree: z.string().trim().min(1, 'Degree or qualification name is required').max(200),
+  qualificationTitle: z.string().trim().max(180).optional().default(''),
+  fieldOfStudy: z.string().trim().max(160).optional().default(''),
+  specialization: z.string().trim().max(160).optional().default(''),
+  courseDuration: z.string().trim().max(60).optional().default(''),
+  startMonth: monthStringSchema,
+  startYear: yearStringSchema,
+  endMonth: monthStringSchema,
+  endYear: yearStringSchema,
+  expectedGraduationMonth: monthStringSchema,
+  expectedGraduationYear: yearStringSchema,
+  isCurrentlyStudying: z.boolean().default(false),
+  educationStatus: z
+    .enum([
+      'Currently Studying',
+      'Graduated',
+      'Completed',
+      'Discontinued',
+      'On Hold',
+      'Other',
+    ])
+    .default('Completed'),
+  customStatus: z.string().trim().max(80).optional().default(''),
+  description: z.string().trim().max(3000).optional().default(''),
+  coursework: z.array(z.string().trim().min(1).max(120)).max(24).optional().default([]),
+  subjects: z.array(z.string().trim().min(1).max(120)).max(24).optional().default([]),
+  achievements: z.array(z.string().trim().min(1).max(240)).max(15).optional().default([]),
+  awards: z.array(z.string().trim().min(1).max(200)).max(15).optional().default([]),
+  activities: z.array(z.string().trim().min(1).max(200)).max(15).optional().default([]),
+  projects: z.array(z.string().trim().min(1).max(240)).max(15).optional().default([]),
+  skills: z.array(z.string().trim().min(1).max(60)).max(20).optional().default([]),
+  highlights: z.array(z.string().trim().min(1).max(240)).max(12).optional().default([]),
+  linkedCertificateIds: z.array(z.string().trim().min(1).max(120)).max(20).optional().default([]),
+  documents: z.array(educationDocumentSchema).max(12).optional().default([]),
+  seoTitle: z.string().trim().max(160).optional().default(''),
+  seoDescription: z.string().trim().max(300).optional().default(''),
+  sortOrder: z.number().int().min(0).max(9999).default(10),
+  status: contentStatusSchema.default('published'),
+});
+
+export const educationSchema = educationBaseSchema
+  .superRefine((data, ctx) => {
+    if (data.educationLevel === 'Other' && !data.customEducationLevel.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['customEducationLevel'],
+        message: 'Please enter a custom education level when "Other" is selected.',
+      });
+    }
+    if (data.educationStatus === 'Other' && !data.customStatus.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['customStatus'],
+        message: 'Please enter a custom status when "Other" is selected.',
+      });
+    }
+    const sy = data.startYear ? Number.parseInt(data.startYear, 10) : null;
+    const ey = data.endYear ? Number.parseInt(data.endYear, 10) : null;
+    if (!data.isCurrentlyStudying && data.educationStatus !== 'Currently Studying' && sy && ey && ey < sy) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['endYear'],
+        message: 'End year cannot be earlier than start year.',
+      });
+    }
+  })
+  .transform((data) => {
+    const studying = data.isCurrentlyStudying || data.educationStatus === 'Currently Studying';
+    return {
+      ...data,
+      isCurrentlyStudying: studying,
+      educationStatus: studying ? 'Currently Studying' : data.educationStatus,
+      customEducationLevel: data.educationLevel === 'Other' ? data.customEducationLevel.trim() : '',
+      customStatus: !studying && data.educationStatus === 'Other' ? data.customStatus.trim() : '',
+      endMonth: studying ? '' : data.endMonth,
+      endYear: studying ? '' : data.endYear,
+      expectedGraduationMonth: studying ? data.expectedGraduationMonth : '',
+      expectedGraduationYear: studying ? data.expectedGraduationYear : '',
+      location:
+        data.location.trim() ||
+        [data.city, data.state, data.country].map((s) => s.trim()).filter(Boolean).join(', '),
+    };
+  });
+
+export const educationAnalyticsEventSchema = z.object({
+  eventType: z.enum([
+    'page_view',
+    'entry_view',
+    'certificate_click',
+    'website_click',
+    'expand_toggle',
+  ]),
+  entryId: z.string().trim().max(128).optional().default(''),
+});
+
 export const projectSchema = z.object({
   title: z.string().trim().min(1).max(160),
   slug: slugSchema,

@@ -10,6 +10,7 @@ import {
   Sun,
   Moon,
   Download,
+  GraduationCap,
 } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext.tsx';
 import type { PublicPortfolioData } from '../../lib/dataService.ts';
@@ -17,7 +18,7 @@ import { sanitizeHref } from '../../shared/validation.ts';
 
 interface PaletteItem {
   id: string;
-  group: 'Pages' | 'Projects' | 'Articles' | 'Experience' | 'Actions';
+  group: 'Pages' | 'Projects' | 'Articles' | 'Experience' | 'Education' | 'Actions';
   label: string;
   subtitle?: string;
   keywords?: string;
@@ -63,6 +64,7 @@ export function CommandPalette({ open, onClose, data, onNavigate }: CommandPalet
       { id: 'pg-services', group: 'Pages', label: 'Services', subtitle: 'Development & community offerings', icon: Briefcase, onSelect: () => go('/services') },
       { id: 'pg-projects', group: 'Pages', label: 'Projects', subtitle: 'All published case studies', icon: FolderKanban, onSelect: () => go('/projects') },
       { id: 'pg-experience', group: 'Pages', label: 'Experience', subtitle: 'Verified roles & leadership', icon: Briefcase, onSelect: () => go('/experience') },
+      { id: 'pg-education', group: 'Pages', label: 'Education', subtitle: 'Academic qualifications & institutions', icon: GraduationCap, onSelect: () => go('/education') },
       { id: 'pg-speaking', group: 'Pages', label: 'Speaking', subtitle: 'Topics, events & invitations', icon: Compass, onSelect: () => go('/speaking') },
       { id: 'pg-pricing', group: 'Pages', label: 'Pricing', subtitle: 'Service packages & quotations', icon: FileText, onSelect: () => go('/pricing') },
       { id: 'pg-clients', group: 'Pages', label: 'Clients', subtitle: 'Collaborations & testimonials', icon: Compass, onSelect: () => go('/clients') },
@@ -80,6 +82,7 @@ export function CommandPalette({ open, onClose, data, onNavigate }: CommandPalet
         'pg-services': '/services',
         'pg-projects': '/projects',
         'pg-experience': '/experience',
+        'pg-education': '/education',
         'pg-speaking': '/speaking',
         'pg-pricing': '/pricing',
         'pg-clients': '/clients',
@@ -133,6 +136,16 @@ export function CommandPalette({ open, onClose, data, onNavigate }: CommandPalet
       onSelect: () => go('/experience'),
     }));
 
+    const educationItems: PaletteItem[] = (data.education || []).map((edu) => ({
+      id: `edu-${edu.id || edu.degree}`,
+      group: 'Education',
+      label: edu.degree,
+      subtitle: edu.institutionName,
+      keywords: [edu.fieldOfStudy, edu.specialization, edu.location].filter(Boolean).join(' '),
+      icon: GraduationCap,
+      onSelect: () => go('/education'),
+    }));
+
     const actions: PaletteItem[] = [
       {
         id: 'act-theme',
@@ -168,7 +181,7 @@ export function CommandPalette({ open, onClose, data, onNavigate }: CommandPalet
       });
     }
 
-    return [...pages, ...projects, ...articles, ...experiences, ...actions];
+    return [...pages, ...projects, ...articles, ...experiences, ...educationItems, ...actions];
   }, [data, onClose, onNavigate, theme, toggleTheme]);
 
   const filtered = useMemo(() => {

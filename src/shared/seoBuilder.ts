@@ -6,6 +6,7 @@ import type {
   Project,
   SpeakingEvent,
   ClientItem,
+  EducationItem,
   ProgramShowcaseConfig,
   ProgramShowcaseKey,
 } from './types.ts';
@@ -132,6 +133,7 @@ export interface StructuredDataContext {
   project?: Project | null;
   speakingEvents?: SpeakingEvent[];
   clients?: ClientItem[];
+  education?: EducationItem[];
 }
 
 export function buildStructuredDataGraph(ctx: StructuredDataContext): Record<string, unknown> {
@@ -301,6 +303,43 @@ export function buildStructuredDataGraph(ctx: StructuredDataContext): Record<str
         url: client.websiteUrl,
         ...(client.description ? { description: client.description } : {}),
       });
+    }
+  } else if (ctx.pathname === '/education' && ctx.education?.length) {
+    graph.push({
+      '@type': 'CollectionPage',
+      '@id': `${canonicalUrl}#webpage`,
+      url: canonicalUrl,
+      name: ctx.pageTitle || `Education — ${ctx.profile.fullName}`,
+      description: ctx.pageDescription || ctx.settings.metaDescription,
+      isPartOf: { '@id': websiteId },
+      about: { '@id': personId },
+    });
+    const seenInst = new Set<string>();
+    for (const edu of ctx.education) {
+      if (edu.status !== 'published' || !edu.institutionName.trim()) continue;
+      const instKey = edu.institutionName.trim().toLowerCase();
+      if (seenInst.has(instKey)) continue;
+      seenInst.add(instKey);
+      const instNode: Record<string, unknown> = {
+        '@type': 'EducationalOrganization',
+        name: edu.institutionName.trim(),
+      };
+      if (edu.institutionWebsite && /^https?:\/\//i.test(edu.institutionWebsite)) {
+        instNode.url = edu.institutionWebsite.trim();
+      }
+      if (edu.institutionLogo) {
+        const absLogo = resolveAbsoluteUrl(edu.institutionLogo, cleanBase);
+        if (absLogo) instNode.logo = absLogo;
+      }
+      if (edu.city || edu.state || edu.country) {
+        instNode.address = {
+          '@type': 'PostalAddress',
+          ...(edu.city ? { addressLocality: edu.city } : {}),
+          ...(edu.state ? { addressRegion: edu.state } : {}),
+          ...(edu.country ? { addressCountry: edu.country } : {}),
+        };
+      }
+      graph.push(instNode);
     }
   } else if (ctx.pathname !== '/') {
     graph.push({

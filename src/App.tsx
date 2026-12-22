@@ -32,6 +32,7 @@ import { CodingProfilesPage, StartupsPage, TeamPage } from './components/public/
 import { CommandPalette } from './components/public/CommandPalette.tsx';
 import { ContactPage } from './components/public/ContactPage.tsx';
 import { ProgramShowcasePage } from './components/public/ProgramShowcasePages.tsx';
+import { EducationPage } from './components/public/EducationPage.tsx';
 import { AdminDashboard } from './components/admin/AdminDashboard.tsx';
 import { buildStructuredDataGraph } from './shared/seoBuilder.ts';
 
@@ -114,6 +115,7 @@ function PortfolioShell() {
     '/microsoft-student-ambassador': `${fallbackName} — Microsoft Student Ambassador | Community & Tech`,
     '/services': `Services — ${fallbackName}`,
     '/experience': `Experience — ${fallbackName}`,
+    '/education': `Education — ${fallbackName}`,
     '/speaking': `Speaking — ${fallbackName}`,
     '/pricing': `Pricing — ${fallbackName}`,
     '/clients': `Clients — ${fallbackName}`,
@@ -205,6 +207,7 @@ function PortfolioShell() {
           project: activeProject,
           speakingEvents: pathname === '/speaking' ? data.speakingEvents : undefined,
           clients: pathname === '/clients' ? data.clients : undefined,
+          education: pathname === '/education' ? data.education : undefined,
         })
       : null;
 
@@ -350,6 +353,7 @@ function PortfolioShell() {
     '/microsoft-student-ambassador',
     '/services',
     '/experience',
+    '/education',
     '/speaking',
     '/pricing',
     '/clients',
@@ -408,6 +412,7 @@ function PortfolioShell() {
             {pathname === '/about' && (
               <AboutPage
                 profile={data.profile}
+                education={data.education}
                 identityLinks={data.identityLinks}
                 branding={data.branding}
                 socialLinks={data.socialLinks}
@@ -439,6 +444,13 @@ function PortfolioShell() {
             )}
             {pathname === '/experience' && (
               <ExperiencePage experiences={data.experiences} onNavigate={navigate} />
+            )}
+            {pathname === '/education' && (
+              <EducationPage
+                education={data.education}
+                certifications={data.certifications}
+                onNavigate={navigate}
+              />
             )}
             {pathname === '/speaking' && (
               <SpeakingPage

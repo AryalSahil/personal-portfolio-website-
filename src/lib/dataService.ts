@@ -42,6 +42,9 @@ import type {
   UploadSettings,
   SocialLinkItem,
   MediaUsageReference,
+  EducationItem,
+  EducationAnalyticsEventType,
+  EducationAnalyticsSnapshot,
 } from '../shared/types.ts';
 import { getInMemoryCsrfToken } from './adminSession.ts';
 
@@ -116,6 +119,7 @@ export interface PublicPortfolioData {
   settings: WebsiteSettings;
   branding?: BrandingSettings;
   experiences: Experience[];
+  education?: EducationItem[];
   projects: Project[];
   certifications: Certification[];
   skills: Skill[];
@@ -140,14 +144,24 @@ export interface PublicPortfolioData {
 }
 
 export async function fetchPublicPortfolio(versionHint?: number): Promise<PublicPortfolioData> {
-  const path = versionHint ? `/api/portfolio?v=${encodeURIComponent(versionHint)}` : '/api/portfolio';
-  const url = apiUrl(path);
+  const params = new URLSearchParams();
+  if (versionHint) params.set('v', String(versionHint));
+  params.set('_ts', String(Date.now()));
+  const url = apiUrl(`/api/portfolio?${params.toString()}`);
   const maxAttempts = 3;
   let lastError: Error = new Error('Unable to load portfolio content from server.');
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const response = await fetchWithTimeout(url, { cache: 'no-cache', credentials: 'include' }, 10_000);
+      const response = await fetchWithTimeout(
+        url,
+        {
+          cache: 'no-store',
+          credentials: 'include',
+          headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
+        },
+        10_000,
+      );
       const contentType = response.headers.get('content-type') || '';
 
       if (response.status === 503 && contentType.includes('application/json')) {
@@ -197,6 +211,35 @@ export async function fetchPublicPortfolio(versionHint?: number): Promise<Public
   }
 
   throw lastError;
+}
+
+export async function fetchPublicEducation(): Promise<{
+  education: EducationItem[];
+  items: EducationItem[];
+  version: number;
+  updatedAt: string;
+}> {
+  const url = apiUrl(`/api/education?_ts=${Date.now()}`);
+  const response = await fetchWithTimeout(
+    url,
+    {
+      cache: 'no-store',
+      credentials: 'include',
+      headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
+    },
+    10_000,
+  );
+  const contentType = response.headers.get('content-type') || '';
+  if (response.status === 503 && contentType.includes('application/json')) {
+    const body = (await response.json().catch(() => ({}))) as {
+      code?: string;
+      maintenance?: PublicMaintenanceInfo;
+    };
+    if (body.code === 'MAINTENANCE_MODE' && body.maintenance) {
+      throw new MaintenanceModeError(body.maintenance);
+    }
+  }
+  return parseJsonOrThrow(response, 'Could not load education records from server.');
 }
 
 export async function fetchPublicMaintenanceStatus(): Promise<
@@ -324,6 +367,59 @@ export async function updateContentStatus(
   );
   await parseJsonOrThrow<unknown>(response, `Could not update status for ${label}.`);
   broadcastTabSync({ module: collectionName, action: 'status', recordId: id, visibility: 'public_changed' });
+}
+
+export async function createEducationRecord(
+  payload: Record<string, unknown>,
+  label: string,
+): Promise<EducationItem> {
+  const response = await adminFetch('/api/admin/collections/education', {
+    method: 'POST',
+    body: JSON.stringify({ data: payload, label }),
+  });
+  const created = await parseJsonOrThrow<EducationItem>(response, `Could not create ${label}.`);
+  if (!created || !created.id) {
+    throw new Error('Server did not return the saved education record.');
+  }
+  broadcastTabSync({ module: 'education', action: 'create', recordId: created.id, visibility: 'public_changed' });
+  return created;
+}
+
+export async function updateEducationRecord(
+  id: string,
+  payload: Record<string, unknown>,
+  label: string,
+): Promise<EducationItem> {
+  const response = await adminFetch(`/api/admin/collections/education/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify({ data: payload, label }),
+  });
+  const updated = await parseJsonOrThrow<EducationItem>(response, `Could not update ${label}.`);
+  if (!updated || !updated.id) {
+    throw new Error('Server did not return the updated education record.');
+  }
+  broadcastTabSync({ module: 'education', action: 'update', recordId: updated.id, visibility: 'public_changed' });
+  return updated;
+}
+
+export async function updateEducationStatus(
+  id: string,
+  status: ContentStatus,
+  label: string,
+): Promise<EducationItem> {
+  const response = await adminFetch(
+    `/api/admin/collections/education/${encodeURIComponent(id)}/status`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ status, label }),
+    },
+  );
+  const updated = await parseJsonOrThrow<EducationItem>(response, `Could not update status for ${label}.`);
+  if (!updated || !updated.id) {
+    throw new Error('Server did not confirm the updated education status.');
+  }
+  broadcastTabSync({ module: 'education', action: 'status', recordId: updated.id, visibility: 'public_changed' });
+  return updated;
 }
 
 export async function deleteContentDoc(
@@ -622,6 +718,32 @@ export async function trackAndGetPublicView(
   }
   const data = (await res.json().catch(() => ({}))) as { views?: number };
   return Number(data.views || 0);
+}
+
+// --- Education Analytics ---
+
+export async function trackEducationEvent(
+  eventType: EducationAnalyticsEventType,
+  entryId?: string,
+): Promise<void> {
+  try {
+    await fetch(apiUrl('/api/analytics/education-event'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entryId ? { eventType, entryId } : { eventType }),
+    });
+  } catch {
+    // Analytics must never interrupt user browsing
+  }
+}
+
+export async function fetchEducationAnalytics(): Promise<EducationAnalyticsSnapshot> {
+  const response = await adminFetch('/api/admin/education/analytics');
+  return parseJsonOrThrow<EducationAnalyticsSnapshot>(
+    response,
+    'Could not load education analytics.',
+  );
 }
 
 // --- Reorder Collection ---

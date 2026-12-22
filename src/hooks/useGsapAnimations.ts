@@ -67,21 +67,43 @@ export function useScrollReveals(containerRef: RefObject<HTMLElement | null>, de
     const root = containerRef.current;
     if (!root || prefersReducedMotion()) return;
 
+    let rafId: number | null = null;
+    const isNearViewport = (el: HTMLElement): boolean => {
+      const rect = el.getBoundingClientRect();
+      const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+      return rect.top <= vh * 0.96;
+    };
+
     const ctx = gsap.context(() => {
       const sections = gsap.utils.toArray<HTMLElement>('[data-reveal]');
       sections.forEach((el) => {
+        if (isNearViewport(el)) {
+          gsap.fromTo(
+            el,
+            { opacity: 0.01, y: 18 },
+            {
+              opacity: 1,
+              y: 0,
+              duration: 0.55,
+              ease: 'power2.out',
+              clearProps: 'transform,opacity',
+            },
+          );
+          return;
+        }
         gsap.fromTo(
           el,
-          { opacity: 0, y: 24 },
+          { opacity: 0, y: 22 },
           {
             opacity: 1,
             y: 0,
-            duration: 0.65,
+            duration: 0.6,
             ease: 'power2.out',
             clearProps: 'transform,opacity',
+            immediateRender: false,
             scrollTrigger: {
               trigger: el,
-              start: 'top 88%',
+              start: 'top 92%',
               once: true,
             },
           },
@@ -92,19 +114,35 @@ export function useScrollReveals(containerRef: RefObject<HTMLElement | null>, de
       grids.forEach((grid) => {
         const cards = grid.querySelectorAll<HTMLElement>('[data-reveal-item]');
         if (cards.length === 0) return;
+        if (isNearViewport(grid)) {
+          gsap.fromTo(
+            cards,
+            { opacity: 0.01, y: 14 },
+            {
+              opacity: 1,
+              y: 0,
+              duration: 0.5,
+              ease: 'power2.out',
+              stagger: 0.05,
+              clearProps: 'transform,opacity',
+            },
+          );
+          return;
+        }
         gsap.fromTo(
           cards,
-          { opacity: 0, y: 20 },
+          { opacity: 0, y: 18 },
           {
             opacity: 1,
             y: 0,
-            duration: 0.58,
+            duration: 0.55,
             ease: 'power2.out',
             stagger: 0.06,
             clearProps: 'transform,opacity',
+            immediateRender: false,
             scrollTrigger: {
               trigger: grid,
-              start: 'top 88%',
+              start: 'top 92%',
               once: true,
             },
           },
@@ -112,7 +150,15 @@ export function useScrollReveals(containerRef: RefObject<HTMLElement | null>, de
       });
     }, root);
 
-    return () => ctx.revert();
+    rafId = window.requestAnimationFrame(() => {
+      ScrollTrigger.refresh();
+    });
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      ctx.revert();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [containerRef, ...deps]);
 }
+

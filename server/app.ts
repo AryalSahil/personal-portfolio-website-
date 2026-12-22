@@ -14,6 +14,9 @@ import {
   websiteSettingsSchema,
   experienceBaseSchema,
   experienceSchema,
+  educationBaseSchema,
+  educationSchema,
+  educationAnalyticsEventSchema,
   projectSchema,
   certificationSchema,
   skillSchema,
@@ -143,6 +146,7 @@ const backupRestoreSchema = z.object({
   profile: profileSchema,
   settings: websiteSettingsSchema,
   experiences: z.array(experienceBaseSchema.passthrough()).max(200),
+  education: z.array(educationBaseSchema.passthrough()).max(100).optional(),
   projects: z.array(projectSchema.passthrough()).max(200),
   certifications: z.array(certificationSchema.passthrough()).max(200),
   skills: z.array(skillSchema.passthrough()).max(200),
@@ -322,6 +326,7 @@ export function injectMaintenanceNoscript(html: string, info: PublicMaintenanceI
 
 const READABLE_COLLECTIONS = new Set<ManagedCollectionName>([
   'experiences',
+  'education',
   'projects',
   'certifications',
   'skills',
@@ -350,6 +355,7 @@ const READABLE_COLLECTIONS = new Set<ManagedCollectionName>([
 
 const CONTENT_SCHEMA_MAP: Record<string, z.ZodTypeAny> = {
   experiences: experienceSchema,
+  education: educationSchema,
   projects: projectSchema,
   certifications: certificationSchema,
   skills: skillSchema,
@@ -471,7 +477,7 @@ function isSafeRecordId(id: string): boolean {
 export function isPublicHtmlRoute(p: string): boolean {
   return (
     p === '/' ||
-    /^\/(about|google-product-expert|microsoft-student-ambassador|services|experience|speaking|pricing|clients|certificates|certifications|coding-profiles|startups|team|projects|skills|community|blog|contact)(\/[^.]+)?$/.test(
+    /^\/(about|education|google-product-expert|microsoft-student-ambassador|services|experience|speaking|pricing|clients|certificates|certifications|coding-profiles|startups|team|projects|skills|community|blog|contact)(\/[^.]+)?$/.test(
       p,
     )
   );
@@ -1008,12 +1014,36 @@ export function createPortfolioApp(options: CreatePortfolioAppOptions) {
     const { json, etag, version } = store.getPublicPortfolioPayload();
     res.setHeader('ETag', etag);
     res.setHeader('X-Portfolio-Version', String(version));
-    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-    if (req.headers['if-none-match'] === etag && !check.bypassedByAdmin && !check.bypassedByIp) {
-      res.status(304).end();
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.type('application/json').send(json);
+  });
+
+  app.get('/api/education', (req, res) => {
+    const check = evaluateMaintenanceForRequest(req);
+    if (check.blocked) {
+      applyMaintenanceHeaders(res, check.info);
+      res.status(503).json({
+        error: check.info.message || 'Site is currently undergoing scheduled maintenance.',
+        code: 'MAINTENANCE_MODE',
+        maintenance: check.info,
+      });
       return;
     }
-    res.type('application/json').send(json);
+
+    const items = store.getPublicEducation();
+    const meta = store.getMeta();
+    res.setHeader('X-Portfolio-Version', String(meta.version));
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.json({
+      education: items,
+      items,
+      version: meta.version,
+      updatedAt: meta.updatedAt,
+    });
   });
 
   // Private draft preview endpoint
@@ -1085,6 +1115,29 @@ export function createPortfolioApp(options: CreatePortfolioAppOptions) {
       return;
     }
     res.json({ views });
+  });
+
+  // Public Education Analytics (automatically skips authenticated admin sessions)
+  app.post('/api/analytics/education-event', viewLimiter, (req, res) => {
+    if (authManager.getSessionFromRequest(req)) {
+      res.json({ skipped: 'admin_session' });
+      return;
+    }
+    const parsed = educationAnalyticsEventSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid education analytics event.' });
+      return;
+    }
+    const snapshot = store.recordEducationEvent(parsed.data.eventType, parsed.data.entryId || undefined);
+    if (!snapshot) {
+      res.status(404).json({ error: 'Published education entry not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/admin/education/analytics', authManager.requireAdminSession, (_req, res) => {
+    res.json(store.getEducationAnalytics());
   });
 
   app.post('/api/contact', contactLimiter, (req, res) => {
@@ -1513,6 +1566,7 @@ export function createPortfolioApp(options: CreatePortfolioAppOptions) {
     const name = String(req.params.name);
     const sortable: SortableCollectionName[] = [
       'experiences',
+      'education',
       'projects',
       'certifications',
       'skills',
@@ -1876,13 +1930,19 @@ export function createPortfolioApp(options: CreatePortfolioAppOptions) {
       res.status(404).json({ error: 'File not found.' });
       return;
     }
+    // Enforce privacy for unpublished / private academic documents
+    const isPrivateEduDoc = store.isStrictlyPrivateEducationMedia(filename);
+    if (isPrivateEduDoc && !authManager.getSessionFromRequest(req)) {
+      res.status(403).json({ error: 'This academic document is private.' });
+      return;
+    }
     const ext = path.extname(filePath).toLowerCase();
     const isImage = INLINE_IMAGE_EXTENSIONS.has(ext);
     const isSvg = ext === '.svg';
     const isPdfInline = ext === '.pdf' && req.query.inline === '1';
 
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Cache-Control', isPrivateEduDoc ? 'private, no-store' : 'public, max-age=86400');
     if (isSvg) {
       res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.type('image/svg+xml');

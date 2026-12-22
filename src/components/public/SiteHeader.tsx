@@ -33,6 +33,7 @@ const DEFAULT_NAV: NavigationSetting[] = [
   { label: 'Pricing', href: '/pricing', group: 'dropdown_work', enabled: true, sortOrder: 50 },
   { label: 'Startups', href: '/startups', group: 'dropdown_work', enabled: true, sortOrder: 60 },
   { label: 'Speaking', href: '/speaking', group: 'primary', enabled: true, sortOrder: 70 },
+  { label: 'Education', href: '/education', group: 'dropdown_credentials', enabled: true, sortOrder: 71 },
   { label: 'Certificates', href: '/certificates', group: 'dropdown_credentials', enabled: true, sortOrder: 80 },
   { label: 'Coding Profiles', href: '/coding-profiles', group: 'dropdown_credentials', enabled: true, sortOrder: 90 },
   { label: 'Clients', href: '/clients', group: 'dropdown_credentials', enabled: true, sortOrder: 100 },

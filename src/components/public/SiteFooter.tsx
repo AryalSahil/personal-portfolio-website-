@@ -68,6 +68,7 @@ export function SiteFooter({
   const credentialLinks = [
     { label: 'Google Product Expert', href: '/google-product-expert' },
     { label: 'Microsoft Student Ambassador', href: '/microsoft-student-ambassador' },
+    { label: 'Education', href: '/education' },
     { label: 'Certificates', href: '/certificates' },
     { label: 'Coding Profiles', href: '/coding-profiles' },
     { label: 'Skills', href: '/skills' },

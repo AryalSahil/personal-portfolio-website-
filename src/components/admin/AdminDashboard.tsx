@@ -42,6 +42,7 @@ import {
   Share2,
   SlidersHorizontal,
   Layers,
+  GraduationCap,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useTheme } from '../../context/ThemeContext.tsx';
@@ -57,6 +58,7 @@ import { BrandingPanel } from './BrandingPanel.tsx';
 import { SocialLinksPanel } from './SocialLinksPanel.tsx';
 import { UploadSettingsPanel } from './UploadSettingsPanel.tsx';
 import { WebsiteAssetsPanel } from './WebsiteAssetsPanel.tsx';
+import { EducationManagerPanel } from './EducationManagerPanel.tsx';
 import {
   ContactMessagesPanel,
   NotificationsPanel,
@@ -71,6 +73,7 @@ type AdminTab =
   | 'about'
   | 'services'
   | 'experiences'
+  | 'education'
   | 'speakingTopics'
   | 'speakingEvents'
   | 'pricingPackages'
@@ -124,6 +127,7 @@ const NAV_GROUPS = [
     heading: 'Portfolio & Ventures',
     items: [
       { id: 'experiences' as AdminTab, label: 'Experience', icon: Briefcase },
+      { id: 'education' as AdminTab, label: 'Education Management', icon: GraduationCap },
       { id: 'projects' as AdminTab, label: 'Projects', icon: FolderKanban },
       { id: 'startups' as AdminTab, label: 'Startups', icon: Rocket },
       { id: 'teamMembers' as AdminTab, label: 'Team', icon: UserPlus },
@@ -530,6 +534,9 @@ export function AdminDashboard({
           )}
           {activeTab === 'experiences' && (
             <ContentCrudPanel moduleKey="experiences" actor={actor} canWrite={canWrite} onPortfolioChanged={onPortfolioChanged} />
+          )}
+          {activeTab === 'education' && (
+            <EducationManagerPanel actor={actor} canWrite={canWrite} onPortfolioChanged={onPortfolioChanged} />
           )}
           {activeTab === 'projects' && (
             <ContentCrudPanel moduleKey="projects" actor={actor} canWrite={canWrite} onPortfolioChanged={onPortfolioChanged} />

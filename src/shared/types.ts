@@ -114,6 +114,112 @@ export interface Experience {
   updatedAt?: TimestampValue;
 }
 
+export type EducationLevel =
+  | 'Primary Education'
+  | 'Secondary Education'
+  | 'Higher Secondary Education'
+  | 'Diploma'
+  | 'Undergraduate'
+  | 'Postgraduate'
+  | 'Doctorate / PhD'
+  | 'Professional Certification'
+  | 'Other';
+
+export type EducationStatus =
+  | 'Currently Studying'
+  | 'Graduated'
+  | 'Completed'
+  | 'Discontinued'
+  | 'On Hold'
+  | 'Other';
+
+export interface EducationDocument {
+  id: string;
+  title: string;
+  url: string;
+  mimeType?: string;
+  issueDate?: string;
+  verificationUrl?: string;
+  isPublic: boolean;
+}
+
+export interface EducationItem {
+  id?: string;
+  // Institution
+  institutionName: string;
+  institutionType?: string;
+  institutionLogo?: string;
+  institutionWebsite?: string;
+  department?: string;
+  city?: string;
+  state?: string;
+  country?: string;
+  location?: string;
+  // Qualification
+  educationLevel: EducationLevel;
+  customEducationLevel?: string;
+  degree: string;
+  qualificationTitle?: string;
+  fieldOfStudy?: string;
+  specialization?: string;
+  courseDuration?: string;
+  // Dates & Status
+  startMonth?: string;
+  startYear?: string;
+  endMonth?: string;
+  endYear?: string;
+  expectedGraduationMonth?: string;
+  expectedGraduationYear?: string;
+  isCurrentlyStudying: boolean;
+  educationStatus: EducationStatus;
+  customStatus?: string;
+  // Academic Details
+  description: string;
+  coursework?: string[];
+  subjects?: string[];
+  achievements?: string[];
+  awards?: string[];
+  activities?: string[];
+  projects?: string[];
+  skills?: string[];
+  highlights?: string[];
+  // Certificates & Documents
+  linkedCertificateIds?: string[];
+  documents?: EducationDocument[];
+  // SEO & Publication
+  seoTitle?: string;
+  seoDescription?: string;
+  sortOrder: number;
+  status: ContentStatus;
+  authorId?: string;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
+}
+
+export type EducationAnalyticsEventType =
+  | 'page_view'
+  | 'entry_view'
+  | 'certificate_click'
+  | 'website_click'
+  | 'expand_toggle';
+
+export interface EducationAnalyticsSnapshot {
+  pageViews: number;
+  totalEntryViews: number;
+  totalCertificateClicks: number;
+  totalWebsiteClicks: number;
+  totalExpandToggles: number;
+  byEntry: Record<
+    string,
+    {
+      views: number;
+      certificateClicks: number;
+      websiteClicks: number;
+      expandToggles: number;
+    }
+  >;
+}
+
 export interface Project {
   id?: string;
   title: string;

@@ -5,29 +5,36 @@ import { SocialLinksStrip } from '../ui/SocialIcons.tsx';
 import { useScrollReveals } from '../../hooks/useGsapAnimations.ts';
 import type {
   BrandingSettings,
+  EducationItem,
   IdentityProfileLink,
   Profile,
   Skill,
   SkillCategory,
   SocialLinkItem,
 } from '../../shared/types.ts';
+import {
+  formatEducationDateRange,
+  getDisplayEducationStatus,
+} from '../../shared/educationHelpers.ts';
 import { sanitizeHref } from '../../shared/validation.ts';
 
 export function AboutPage({
   profile,
+  education = [],
   identityLinks = [],
   branding,
   socialLinks = [],
   onNavigate,
 }: {
   profile: Profile;
+  education?: EducationItem[];
   identityLinks?: IdentityProfileLink[];
   branding?: BrandingSettings;
   socialLinks?: SocialLinkItem[];
   onNavigate?: (path: string) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
-  useScrollReveals(containerRef, [identityLinks.length]);
+  useScrollReveals(containerRef, [identityLinks.length, education.length]);
   const resumeHref = sanitizeHref(profile.resumeUrl);
   const paragraphs = profile.aboutIntro.split(/\n\n+/).filter(Boolean);
   const publicIdentityLinks = identityLinks.filter((l) => Boolean(sanitizeHref(l.url)));
@@ -99,20 +106,76 @@ export function AboutPage({
 
           {/* Education Block */}
           <div className="pt-8 border-t border-slate-200 dark:border-slate-800 space-y-4">
-            <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Education</h2>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                  {profile.educationDegree}
-                </h3>
-                <p className="text-sm text-slate-600 dark:text-slate-400">
-                  {profile.educationInstitution}
+            <div className="flex items-center justify-between gap-4">
+              <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Education</h2>
+              {onNavigate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/education')}
+                  className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  View full education →
+                </button>
+              )}
+            </div>
+            {education.length > 0 ? (
+              <div className="space-y-3">
+                {education.map((edu) => (
+                  <div
+                    key={edu.id || `${edu.degree}-${edu.institutionName}`}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  >
+                    <div className="flex items-start gap-3.5 min-w-0">
+                      {sanitizeHref(edu.institutionLogo) ? (
+                        <SafeImage
+                          src={edu.institutionLogo}
+                          alt={edu.institutionName}
+                          containerClassName="w-10 h-10 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 shrink-0 overflow-hidden"
+                          className="w-full h-full object-contain p-1"
+                          fallbackLabel={edu.institutionName}
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 text-slate-500">
+                          <GraduationCap className="w-4 h-4" />
+                        </div>
+                      )}
+                      <div className="space-y-0.5 min-w-0">
+                        <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                          {edu.degree}
+                        </h3>
+                        <p className="text-sm text-slate-600 dark:text-slate-400">
+                          {edu.institutionName}
+                        </p>
+                        {edu.fieldOfStudy && (
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {edu.fieldOfStudy} · {getDisplayEducationStatus(edu)}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    {formatEducationDateRange(edu) && (
+                      <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                        {formatEducationDateRange(edu)}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                    {profile.educationDegree}
+                  </h3>
+                  <p className="text-sm text-slate-600 dark:text-slate-400">
+                    {profile.educationInstitution}
+                  </p>
+                </div>
+                <p className="text-sm font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                  Expected {profile.expectedGraduation || '2029'}
                 </p>
               </div>
-              <p className="text-sm font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
-                Expected {profile.expectedGraduation || '2029'}
-              </p>
-            </div>
+            )}
           </div>
 
           {/* Community Program Pages (internal brand links) */}

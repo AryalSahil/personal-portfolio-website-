@@ -12,7 +12,8 @@ interface HomePageProps {
 }
 
 export function HomePage({ data, onNavigate }: HomePageProps) {
-  const { profile, experiences, projects, blogPosts, settings, branding, socialLinks = [] } = data;
+  const { profile, experiences, education = [], projects, blogPosts, settings, branding, socialLinks = [] } = data;
+  const primaryEducation = education[0];
   const pageRef = useRef<HTMLDivElement>(null);
   const featuredProjects = projects.filter((p) => p.isFeatured).slice(0, 3);
   const featuredExperiences = experiences.filter((e) => e.isFeatured).slice(0, 3);
@@ -168,28 +169,40 @@ export function HomePage({ data, onNavigate }: HomePageProps) {
 
         {/* Full-width factual highlight strip below hero split */}
         <div data-reveal className="mt-14 pt-8 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-          <div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Education</p>
-            <p className="mt-1 text-sm font-medium text-slate-900 dark:text-slate-100">
-              {profile.educationDegree}
+          <button
+            type="button"
+            onClick={() => onNavigate('/education')}
+            className="text-left group cursor-pointer"
+          >
+            <p className="text-xs text-slate-500 dark:text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+              Education →
             </p>
-          </div>
+            <p className="mt-1 text-sm font-medium text-slate-900 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+              {primaryEducation?.degree || profile.educationDegree}
+            </p>
+          </button>
           <div>
             <p className="text-xs text-slate-500 dark:text-slate-400">Institution</p>
             <p className="mt-1 text-sm font-medium text-slate-900 dark:text-slate-100">
-              {profile.educationInstitution}
+              {primaryEducation?.institutionName || profile.educationInstitution}
             </p>
           </div>
           <div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Expected Graduation</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {primaryEducation?.isCurrentlyStudying === false ? 'Completed' : 'Expected Graduation'}
+            </p>
             <p className="mt-1 text-sm font-medium font-mono tabular-nums text-slate-900 dark:text-slate-100">
-              {profile.expectedGraduation || '2029'}
+              {primaryEducation
+                ? primaryEducation.isCurrentlyStudying
+                  ? primaryEducation.expectedGraduationYear || profile.expectedGraduation || '2029'
+                  : primaryEducation.endYear || '—'
+                : profile.expectedGraduation || '2029'}
             </p>
           </div>
           <div>
             <p className="text-xs text-slate-500 dark:text-slate-400">Location</p>
             <p className="mt-1 text-sm font-medium text-slate-900 dark:text-slate-100">
-              {profile.location}
+              {primaryEducation?.location || profile.location}
             </p>
           </div>
         </div>

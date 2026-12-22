@@ -5,6 +5,7 @@ import {
   INITIAL_PROFILE,
   INITIAL_SETTINGS,
   INITIAL_EXPERIENCES,
+  INITIAL_EDUCATION,
   INITIAL_PROJECTS,
   INITIAL_SKILLS,
   INITIAL_COMMUNITY,
@@ -20,6 +21,9 @@ import type {
   Profile,
   WebsiteSettings,
   Experience,
+  EducationItem,
+  EducationAnalyticsEventType,
+  EducationAnalyticsSnapshot,
   Project,
   Certification,
   Skill,
@@ -76,10 +80,12 @@ import {
   evaluateMaintenanceState,
   toPublicMaintenanceInfo,
 } from '../src/shared/maintenance.ts';
+import { sortEducationItems } from '../src/shared/educationHelpers.ts';
 import { syncBus, type SyncEventPayload, type SyncVisibility } from './syncBus.ts';
 
 export type ManagedCollectionName =
   | 'experiences'
+  | 'education'
   | 'projects'
   | 'certifications'
   | 'skills'
@@ -107,6 +113,7 @@ export type ManagedCollectionName =
 
 export type SortableCollectionName =
   | 'experiences'
+  | 'education'
   | 'projects'
   | 'certifications'
   | 'skills'
@@ -127,6 +134,7 @@ export type SortableCollectionName =
 
 const SORTABLE_COLLECTIONS = new Set<string>([
   'experiences',
+  'education',
   'projects',
   'certifications',
   'skills',
@@ -166,6 +174,7 @@ interface PortfolioDbSchema {
   branding: BrandingSettings;
   uploadSettings: UploadSettings;
   experiences: Experience[];
+  education: EducationItem[];
   projects: Project[];
   certifications: Certification[];
   skills: Skill[];
@@ -193,6 +202,7 @@ interface PortfolioDbSchema {
   auditLogs: AuditLog[];
   analytics: {
     views: Record<string, number>;
+    education?: EducationAnalyticsSnapshot;
   };
   maintenance: MaintenanceConfig;
   maintenanceHistory: MaintenanceHistoryEntry[];
@@ -253,6 +263,13 @@ function buildInitialDb(): PortfolioDbSchema {
     experiences: INITIAL_EXPERIENCES.map((item, idx) => ({
       ...item,
       id: `exp-starter-${idx + 1}`,
+      authorId: ADMIN_ACTOR_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    })),
+    education: INITIAL_EDUCATION.map((item, idx) => ({
+      ...item,
+      id: `edu-starter-${idx + 1}`,
       authorId: ADMIN_ACTOR_UID,
       createdAt: ts,
       updatedAt: ts,
@@ -406,6 +423,8 @@ export class PortfolioStore {
   private db: PortfolioDbSchema;
   private cachedPublicJson: string | null = null;
   private cachedPublicEtag: string | null = null;
+  private lastLoadedMtimeMs = 0;
+  private lastLoadedSize = 0;
   private lastObservedMaintenanceKey: string | null = null;
 
   constructor(dataDir: string) {
@@ -415,6 +434,7 @@ export class PortfolioStore {
     }
     this.filePath = path.join(dataDir, 'portfolio-db.json');
     this.db = this.loadDb();
+    this.recordFileSignature();
     const initialEval = evaluateMaintenanceState(this.db.maintenance);
     this.lastObservedMaintenanceKey = `${initialEval.active}:${initialEval.mode}`;
   }
@@ -472,6 +492,44 @@ export class PortfolioStore {
               location: exp.location ?? '',
             }))
           : fallback.experiences,
+        education: Array.isArray(parsed.education)
+          ? parsed.education.map((edu) => ({
+              ...edu,
+              coursework: Array.isArray(edu.coursework) ? edu.coursework : [],
+              subjects: Array.isArray(edu.subjects) ? edu.subjects : [],
+              achievements: Array.isArray(edu.achievements) ? edu.achievements : [],
+              awards: Array.isArray(edu.awards) ? edu.awards : [],
+              activities: Array.isArray(edu.activities) ? edu.activities : [],
+              projects: Array.isArray(edu.projects) ? edu.projects : [],
+              skills: Array.isArray(edu.skills) ? edu.skills : [],
+              highlights: Array.isArray(edu.highlights) ? edu.highlights : [],
+              linkedCertificateIds: Array.isArray(edu.linkedCertificateIds) ? edu.linkedCertificateIds : [],
+              documents: Array.isArray(edu.documents) ? edu.documents : [],
+            }))
+          : (() => {
+              // One-time safe migration from verified profile education fields (never fabricates extra records)
+              const prof = parsed.profile ?? fallback.profile;
+              if (!prof.educationInstitution || !prof.educationDegree) return fallback.education;
+              const locParts = (prof.location || '').split(',').map((s) => s.trim()).filter(Boolean);
+              const expGrad = (prof.expectedGraduation || '').trim();
+              const isYear = /^\d{4}$/.test(expGrad);
+              return [
+                {
+                  ...INITIAL_EDUCATION[0],
+                  id: 'edu-primary-1',
+                  institutionName: prof.educationInstitution.replace(/,\s*Guwahati$/i, '').trim() || prof.educationInstitution,
+                  degree: prof.educationDegree,
+                  city: locParts[0] || '',
+                  state: locParts[1] || '',
+                  country: locParts[2] || '',
+                  location: prof.location || '',
+                  expectedGraduationYear: isYear ? expGrad : INITIAL_EDUCATION[0].expectedGraduationYear,
+                  authorId: ADMIN_ACTOR_UID,
+                  createdAt: nowIso(),
+                  updatedAt: nowIso(),
+                },
+              ];
+            })(),
         projects: Array.isArray(parsed.projects) ? parsed.projects : fallback.projects,
         certifications: Array.isArray(parsed.certifications) ? parsed.certifications : [],
         skills: Array.isArray(parsed.skills) ? parsed.skills : fallback.skills,
@@ -512,8 +570,28 @@ export class PortfolioStore {
         auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
         analytics:
           parsed.analytics && typeof parsed.analytics.views === 'object' && parsed.analytics.views !== null
-            ? { views: { ...parsed.analytics.views } }
-            : { views: {} },
+            ? {
+                views: { ...parsed.analytics.views },
+                education: parsed.analytics.education || {
+                  pageViews: 0,
+                  totalEntryViews: 0,
+                  totalCertificateClicks: 0,
+                  totalWebsiteClicks: 0,
+                  totalExpandToggles: 0,
+                  byEntry: {},
+                },
+              }
+            : {
+                views: {},
+                education: {
+                  pageViews: 0,
+                  totalEntryViews: 0,
+                  totalCertificateClicks: 0,
+                  totalWebsiteClicks: 0,
+                  totalExpandToggles: 0,
+                  byEntry: {},
+                },
+              },
         maintenance: parsed.maintenance
           ? {
               ...DEFAULT_MAINTENANCE_CONFIG,
@@ -531,7 +609,9 @@ export class PortfolioStore {
       const existingPageSlugs = new Set(loaded.pageSettings.map((p) => p.slug));
       for (const starterPage of fallback.pageSettings) {
         if (
-          (starterPage.slug === '/google-product-expert' || starterPage.slug === '/microsoft-student-ambassador') &&
+          (starterPage.slug === '/education' ||
+            starterPage.slug === '/google-product-expert' ||
+            starterPage.slug === '/microsoft-student-ambassador') &&
           !existingPageSlugs.has(starterPage.slug)
         ) {
           loaded.pageSettings.push(starterPage);
@@ -541,7 +621,9 @@ export class PortfolioStore {
       const existingNavHrefs = new Set(loaded.navigationSettings.map((n) => n.href));
       for (const starterNav of fallback.navigationSettings) {
         if (
-          (starterNav.href === '/google-product-expert' || starterNav.href === '/microsoft-student-ambassador') &&
+          (starterNav.href === '/education' ||
+            starterNav.href === '/google-product-expert' ||
+            starterNav.href === '/microsoft-student-ambassador') &&
           !existingNavHrefs.has(starterNav.href)
         ) {
           loaded.navigationSettings.push(starterNav);
@@ -556,6 +638,7 @@ export class PortfolioStore {
         !Array.isArray(parsed.maintenanceHistory) ||
         !Array.isArray(parsed.syncEvents) ||
         !Array.isArray(parsed.systemErrors) ||
+        !Array.isArray(parsed.education) ||
         !Array.isArray(parsed.services) ||
         !Array.isArray(parsed.speakingTopics) ||
         !Array.isArray(parsed.pricingPackages) ||
@@ -582,6 +665,35 @@ export class PortfolioStore {
     const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmpPath, this.filePath);
+    this.recordFileSignature();
+  }
+
+  private recordFileSignature(): void {
+    try {
+      const stat = fs.statSync(this.filePath);
+      this.lastLoadedMtimeMs = stat.mtimeMs;
+      this.lastLoadedSize = stat.size;
+    } catch {
+      // ignore stat errors
+    }
+  }
+
+  /**
+   * Checks whether `portfolio-db.json` changed on disk (e.g., modified by another worker/process)
+   * and reloads memory + invalidates cached public JSON immediately instead of serving stale data.
+   */
+  private reloadIfFileChanged(): void {
+    try {
+      const stat = fs.statSync(this.filePath);
+      if (stat.mtimeMs !== this.lastLoadedMtimeMs || stat.size !== this.lastLoadedSize) {
+        this.db = this.loadDb();
+        this.lastLoadedMtimeMs = stat.mtimeMs;
+        this.lastLoadedSize = stat.size;
+        this.invalidatePublicCache();
+      }
+    } catch {
+      // ignore transient stat errors
+    }
   }
 
   private invalidatePublicCache(): void {
@@ -689,6 +801,7 @@ export class PortfolioStore {
   }
 
   public getMeta(): DbMeta {
+    this.reloadIfFileChanged();
     return { ...this.db.meta };
   }
 
@@ -699,7 +812,29 @@ export class PortfolioStore {
     });
   }
 
+  public getPublicEducation(): EducationItem[] {
+    this.reloadIfFileChanged();
+    const published = (this.db.education || [])
+      .filter((x) => x.status === 'published')
+      .map((item) => ({
+        ...item,
+        coursework: Array.isArray(item.coursework) ? item.coursework : [],
+        subjects: Array.isArray(item.subjects) ? item.subjects : [],
+        achievements: Array.isArray(item.achievements) ? item.achievements : [],
+        awards: Array.isArray(item.awards) ? item.awards : [],
+        activities: Array.isArray(item.activities) ? item.activities : [],
+        projects: Array.isArray(item.projects) ? item.projects : [],
+        skills: Array.isArray(item.skills) ? item.skills : [],
+        highlights: Array.isArray(item.highlights) ? item.highlights : [],
+        linkedCertificateIds: Array.isArray(item.linkedCertificateIds) ? item.linkedCertificateIds : [],
+        // Never expose private academic documents to public endpoints
+        documents: (Array.isArray(item.documents) ? item.documents : []).filter((doc) => doc.isPublic === true),
+      }));
+    return sortEducationItems(published);
+  }
+
   public getPublicPortfolioPayload(): { json: string; etag: string; version: number; updatedAt: string } {
+    this.reloadIfFileChanged();
     if (this.cachedPublicJson && this.cachedPublicEtag) {
       return {
         json: this.cachedPublicJson,
@@ -716,6 +851,7 @@ export class PortfolioStore {
       settings: this.db.settings,
       branding: this.db.branding,
       experiences: sortByOrder(this.db.experiences.filter((x) => x.status === 'published')),
+      education: this.getPublicEducation(),
       projects: sortByOrder(this.db.projects.filter((x) => x.status === 'published')),
       certifications: sortByOrder(this.db.certifications.filter((x) => x.status === 'published')),
       skills: sortByOrder(this.db.skills.filter((x) => x.status === 'published')),
@@ -782,6 +918,98 @@ export class PortfolioStore {
       draft.analytics.views[key] = next;
       return { result: next };
     });
+  }
+
+  public getEducationAnalytics(): EducationAnalyticsSnapshot {
+    const existing = this.db.analytics?.education;
+    return {
+      pageViews: existing?.pageViews || 0,
+      totalEntryViews: existing?.totalEntryViews || 0,
+      totalCertificateClicks: existing?.totalCertificateClicks || 0,
+      totalWebsiteClicks: existing?.totalWebsiteClicks || 0,
+      totalExpandToggles: existing?.totalExpandToggles || 0,
+      byEntry: existing?.byEntry ? { ...existing.byEntry } : {},
+    };
+  }
+
+  public recordEducationEvent(
+    eventType: EducationAnalyticsEventType,
+    entryId?: string,
+  ): EducationAnalyticsSnapshot | null {
+    if (eventType !== 'page_view') {
+      const target = (this.db.education || []).find(
+        (e) => e.id === entryId && e.status === 'published',
+      );
+      if (!target) return null;
+    }
+    return this.runTransaction((draft) => {
+      if (!draft.analytics) draft.analytics = { views: {} };
+      if (!draft.analytics.education) {
+        draft.analytics.education = {
+          pageViews: 0,
+          totalEntryViews: 0,
+          totalCertificateClicks: 0,
+          totalWebsiteClicks: 0,
+          totalExpandToggles: 0,
+          byEntry: {},
+        };
+      }
+      const ed = draft.analytics.education;
+      if (eventType === 'page_view') {
+        ed.pageViews = (ed.pageViews || 0) + 1;
+      } else if (entryId) {
+        if (!ed.byEntry[entryId]) {
+          ed.byEntry[entryId] = { views: 0, certificateClicks: 0, websiteClicks: 0, expandToggles: 0 };
+        }
+        const bucket = ed.byEntry[entryId];
+        if (eventType === 'entry_view') {
+          ed.totalEntryViews += 1;
+          bucket.views += 1;
+        } else if (eventType === 'certificate_click') {
+          ed.totalCertificateClicks += 1;
+          bucket.certificateClicks += 1;
+        } else if (eventType === 'website_click') {
+          ed.totalWebsiteClicks += 1;
+          bucket.websiteClicks += 1;
+        } else if (eventType === 'expand_toggle') {
+          ed.totalExpandToggles += 1;
+          bucket.expandToggles += 1;
+        }
+      }
+      return { result: { ...ed, byEntry: { ...ed.byEntry } } };
+    });
+  }
+
+  public isStrictlyPrivateEducationMedia(filename: string): boolean {
+    if (!filename) return false;
+    const targetUrl = `/api/media/file/${filename}`;
+    let foundPrivate = false;
+    for (const edu of this.db.education || []) {
+      for (const doc of edu.documents || []) {
+        if (doc.url === targetUrl || doc.url.endsWith(`/${filename}`)) {
+          if (edu.status === 'published' && doc.isPublic === true) {
+            return false;
+          }
+          foundPrivate = true;
+        }
+      }
+    }
+    if (!foundPrivate) return false;
+    // If referenced publicly anywhere else (logos, projects, certificates, branding, etc.), allow it
+    const publicRefs = new Set<string>();
+    extractMediaFilenamesFromValue(this.db.profile, publicRefs);
+    extractMediaFilenamesFromValue(this.db.settings, publicRefs);
+    extractMediaFilenamesFromValue(this.db.branding, publicRefs);
+    extractMediaFilenamesFromValue(this.db.experiences, publicRefs);
+    extractMediaFilenamesFromValue(this.db.projects, publicRefs);
+    extractMediaFilenamesFromValue(this.db.certifications.filter((c) => c.status === 'published'), publicRefs);
+    extractMediaFilenamesFromValue(this.db.blogPosts.filter((b) => b.status === 'published'), publicRefs);
+    for (const edu of this.db.education || []) {
+      if (edu.status === 'published' && edu.institutionLogo) {
+        extractMediaFilenamesFromValue(edu.institutionLogo, publicRefs);
+      }
+    }
+    return !publicRefs.has(filename);
   }
 
   public getSeoMetaForPath(
@@ -1020,6 +1248,7 @@ export class PortfolioStore {
         breadcrumbs,
         speakingEvents: canonicalPath === '/speaking' ? this.db.speakingEvents : undefined,
         clients: canonicalPath === '/clients' ? this.db.clients : undefined,
+        education: canonicalPath === '/education' ? this.db.education : undefined,
       }),
       noscriptTitle: normalizedPath === '/' ? `${profile.fullName} — ${profile.tagline}` : resolvedTitle,
       noscriptBody:
@@ -1051,6 +1280,7 @@ export class PortfolioStore {
     return [
       '/',
       '/about',
+      '/education',
       '/google-product-expert',
       '/microsoft-student-ambassador',
       '/services',
@@ -1124,6 +1354,7 @@ export class PortfolioStore {
     profile: Omit<Profile, 'id' | 'updatedAt' | 'updatedBy'>;
     settings: Omit<WebsiteSettings, 'id' | 'updatedAt' | 'updatedBy'>;
     experiences: Experience[];
+    education?: EducationItem[];
     projects: Project[];
     certifications: Certification[];
     skills: Skill[];
@@ -1159,6 +1390,16 @@ export class PortfolioStore {
         updatedAt: x.updatedAt || ts,
         sortOrder: Number.isFinite(x.sortOrder) ? x.sortOrder : (idx + 1) * 10,
       }));
+      if (Array.isArray(snapshot.education)) {
+        draft.education = snapshot.education.map((x, idx) => ({
+          ...x,
+          id: x.id || makeId('educ'),
+          authorId: x.authorId || ADMIN_ACTOR_UID,
+          createdAt: x.createdAt || ts,
+          updatedAt: x.updatedAt || ts,
+          sortOrder: Number.isFinite(x.sortOrder) ? x.sortOrder : (idx + 1) * 10,
+        }));
+      }
       draft.projects = snapshot.projects.map((x, idx) => ({
         ...x,
         id: x.id || makeId('proj'),
@@ -1400,6 +1641,7 @@ export class PortfolioStore {
     const statusBreakdown = { published: 0, draft: 0, unpublished: 0, archived: 0 };
     const statusLists = [
       this.db.experiences,
+      this.db.education || [],
       this.db.projects,
       this.db.certifications,
       this.db.skills,
@@ -1476,8 +1718,10 @@ export class PortfolioStore {
         unreadMessages: this.db.contactMessages.filter((m) => m.status === 'new').length,
         unreadNotifications: this.db.notifications.filter((n) => !n.isRead).length,
         totalMedia: this.db.mediaFiles.length,
+        totalEducation: (this.db.education || []).length,
         totalViews,
       },
+      educationAnalytics: this.getEducationAnalytics(),
       statusBreakdown,
       inquiryTrend,
       topViewedProjects,
@@ -1543,14 +1787,17 @@ export class PortfolioStore {
   }
 
   public listCollection(name: ManagedCollectionName, orderByCreated = false, maxItems = 100): unknown[] {
-    const items = this.db[name] as { createdAt?: unknown; sortOrder?: number }[];
+    this.reloadIfFileChanged();
+    const items = this.db[name] as { createdAt?: unknown; sortOrder?: number; startYear?: string; startMonth?: string }[];
     const sorted = orderByCreated
       ? sortByCreatedDesc(items)
       : ['contactMessages', 'mediaFiles', 'notifications', 'auditLogs'].includes(name)
         ? sortByCreatedDesc(items)
-        : SORTABLE_COLLECTIONS.has(name)
-          ? sortByOrder(items)
-          : items;
+        : name === 'education'
+          ? sortEducationItems(items)
+          : SORTABLE_COLLECTIONS.has(name)
+            ? sortByOrder(items)
+            : items;
     return sorted.slice(0, Math.min(Math.max(maxItems, 1), 300));
   }
 
@@ -2124,6 +2371,7 @@ export class PortfolioStore {
 
     const collections: Array<{ name: string; labelField: string; items: unknown[] }> = [
       { name: 'experiences', labelField: 'title', items: this.db.experiences },
+      { name: 'education', labelField: 'institutionName', items: this.db.education || [] },
       { name: 'projects', labelField: 'title', items: this.db.projects },
       { name: 'certifications', labelField: 'title', items: this.db.certifications },
       { name: 'communityActivities', labelField: 'title', items: this.db.communityActivities },
@@ -2154,6 +2402,7 @@ export class PortfolioStore {
     extractMediaFilenamesFromValue(this.db.settings, refs);
     extractMediaFilenamesFromValue(this.db.branding, refs);
     extractMediaFilenamesFromValue(this.db.experiences, refs);
+    extractMediaFilenamesFromValue(this.db.education || [], refs);
     extractMediaFilenamesFromValue(this.db.projects, refs);
     extractMediaFilenamesFromValue(this.db.certifications, refs);
     extractMediaFilenamesFromValue(this.db.communityActivities, refs);
@@ -2429,6 +2678,7 @@ export class PortfolioStore {
   // --- Sync Catch-Up Log (Serverless-Compatible) ---
 
   public getSyncEventsSince(sinceVersion: number, includeAdminOnly: boolean): SyncEventRecord[] {
+    this.reloadIfFileChanged();
     const events = Array.isArray(this.db.syncEvents) ? this.db.syncEvents : [];
     return events.filter(
       (evt) => evt.version > sinceVersion && (includeAdminOnly || evt.visibility === 'public_changed'),
