@@ -1,5 +1,8 @@
+import { useRef } from 'react';
 import { ArrowUpRight, ArrowRight, Github, Linkedin, Mail, Globe, Download } from 'lucide-react';
 import { SafeImage } from '../ui/SafeImage.tsx';
+import { SocialLinksStrip } from '../ui/SocialIcons.tsx';
+import { useHeroTimeline, useScrollReveals } from '../../hooks/useGsapAnimations.ts';
 import type { PublicPortfolioData } from '../../lib/dataService.ts';
 import { sanitizeHref } from '../../shared/validation.ts';
 
@@ -9,25 +12,32 @@ interface HomePageProps {
 }
 
 export function HomePage({ data, onNavigate }: HomePageProps) {
-  const { profile, experiences, projects, blogPosts, settings } = data;
+  const { profile, experiences, projects, blogPosts, settings, branding, socialLinks = [] } = data;
+  const pageRef = useRef<HTMLDivElement>(null);
   const featuredProjects = projects.filter((p) => p.isFeatured).slice(0, 3);
   const featuredExperiences = experiences.filter((e) => e.isFeatured).slice(0, 3);
   const featuredPosts = blogPosts.filter((b) => b.isFeatured).slice(0, 2);
+
+  useHeroTimeline(pageRef);
+  useScrollReveals(pageRef, [featuredProjects.length, featuredExperiences.length, featuredPosts.length]);
 
   const github = sanitizeHref(profile.socialLinks?.github);
   const linkedin = sanitizeHref(profile.socialLinks?.linkedin);
   const website = sanitizeHref(profile.socialLinks?.website);
   const resumeHref = sanitizeHref(profile.resumeUrl);
   const email = profile.socialLinks?.email || settings.contactEmail;
+  const heroImageSrc = branding?.heroImageUrl || profile.heroImageUrl;
+  const heroObjectPosition = branding?.heroImagePosition || 'center center';
+  const hasHeroSocials = socialLinks.some((s) => s.enabled && s.showInHero && sanitizeHref(s.url));
 
   return (
-    <div className="space-y-24 pb-24 page-enter">
+    <div ref={pageRef} className="space-y-24 pb-24">
       {/* Split-Screen Editorial Hero */}
       <section className="max-w-6xl mx-auto px-6 pt-12 md:pt-20">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
           <div className="lg:col-span-7 flex flex-col justify-between gap-8">
             <div className="space-y-6">
-              <div className="flex items-center gap-4">
+              <div data-hero-reveal className="flex items-center gap-4">
                 <SafeImage
                   src={profile.avatarUrl}
                   alt={`Portrait of ${profile.fullName}`}
@@ -41,17 +51,17 @@ export function HomePage({ data, onNavigate }: HomePageProps) {
                 </div>
               </div>
 
-              <h1 className="text-4xl sm:text-5xl lg:text-[3.4rem] font-semibold tracking-tight leading-[1.08] text-slate-900 dark:text-slate-50 max-w-2xl">
+              <h1 data-hero-reveal className="text-4xl sm:text-5xl lg:text-[3.4rem] font-semibold tracking-tight leading-[1.08] text-slate-900 dark:text-slate-50 max-w-2xl">
                 {profile.tagline}
               </h1>
 
-              <p className="text-base sm:text-lg text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
+              <p data-hero-reveal className="text-base sm:text-lg text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
                 {profile.shortBio}
               </p>
 
               {/* Current roles as clean unboxed typographic metadata */}
               {profile.currentRoles.length > 0 && (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-500 dark:text-slate-400">
+                <div data-hero-reveal className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-500 dark:text-slate-400">
                   {profile.currentRoles.map((role, idx) => (
                     <span key={role} className="inline-flex items-center gap-3">
                       {idx > 0 && <span aria-hidden="true">·</span>}
@@ -62,7 +72,7 @@ export function HomePage({ data, onNavigate }: HomePageProps) {
               )}
             </div>
 
-            <div className="space-y-6 pt-2">
+            <div data-hero-reveal className="space-y-6 pt-2">
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
@@ -92,67 +102,72 @@ export function HomePage({ data, onNavigate }: HomePageProps) {
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-5 text-sm text-slate-500 dark:text-slate-400">
-                {email && (
-                  <a
-                    href={`mailto:${email}`}
-                    className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
-                  >
-                    <Mail className="w-4 h-4" />
-                    <span>Email</span>
-                  </a>
-                )}
-                {github && (
-                  <a
-                    href={github}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
-                  >
-                    <Github className="w-4 h-4" />
-                    <span>GitHub</span>
-                  </a>
-                )}
-                {linkedin && (
-                  <a
-                    href={linkedin}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
-                  >
-                    <Linkedin className="w-4 h-4" />
-                    <span>LinkedIn</span>
-                  </a>
-                )}
-                {website && (
-                  <a
-                    href={website}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
-                  >
-                    <Globe className="w-4 h-4" />
-                    <span>Website</span>
-                  </a>
-                )}
-              </div>
+              {hasHeroSocials ? (
+                <SocialLinksStrip links={socialLinks} placement="hero" variant="icons" />
+              ) : (
+                <div className="flex flex-wrap items-center gap-5 text-sm text-slate-500 dark:text-slate-400">
+                  {email && (
+                    <a
+                      href={`mailto:${email}`}
+                      className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+                    >
+                      <Mail className="w-4 h-4" />
+                      <span>Email</span>
+                    </a>
+                  )}
+                  {github && (
+                    <a
+                      href={github}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+                    >
+                      <Github className="w-4 h-4" />
+                      <span>GitHub</span>
+                    </a>
+                  )}
+                  {linkedin && (
+                    <a
+                      href={linkedin}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+                    >
+                      <Linkedin className="w-4 h-4" />
+                      <span>LinkedIn</span>
+                    </a>
+                  )}
+                  {website && (
+                    <a
+                      href={website}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+                    >
+                      <Globe className="w-4 h-4" />
+                      <span>Website</span>
+                    </a>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
-          <div className="lg:col-span-5">
+          <div data-hero-media className="lg:col-span-5">
             <SafeImage
-              src={profile.heroImageUrl}
-              alt="Minimalist software developer workspace"
+              src={heroImageSrc}
+              alt={`${profile.fullName} featured hero visual`}
               loading="eager"
               containerClassName="w-full h-72 sm:h-96 lg:h-full rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900"
               className="w-full h-full object-cover"
+              style={{ objectPosition: heroObjectPosition }}
               fallbackLabel={profile.fullName}
             />
           </div>
         </div>
 
         {/* Full-width factual highlight strip below hero split */}
-        <div className="mt-14 pt-8 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+        <div data-reveal className="mt-14 pt-8 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
           <div>
             <p className="text-xs text-slate-500 dark:text-slate-400">Education</p>
             <p className="mt-1 text-sm font-medium text-slate-900 dark:text-slate-100">
@@ -181,7 +196,7 @@ export function HomePage({ data, onNavigate }: HomePageProps) {
       </section>
 
       {/* Featured Projects */}
-      <section className="max-w-6xl mx-auto px-6 space-y-8">
+      <section data-reveal className="max-w-6xl mx-auto px-6 space-y-8">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
           <div className="space-y-1">
             <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
@@ -206,10 +221,11 @@ export function HomePage({ data, onNavigate }: HomePageProps) {
             Featured projects will appear here once published from the admin dashboard.
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          <div data-reveal-stagger className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {featuredProjects.map((project, idx) => (
               <article
                 key={project.id}
+                data-reveal-item
                 onClick={() => onNavigate(`/projects/${project.slug}`)}
                 className={`group rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden cursor-pointer hover:border-slate-300 dark:hover:border-slate-700 hover:-translate-y-0.5 hover:shadow-lg hover:shadow-slate-900/5 dark:hover:shadow-black/30 transition-all duration-200 flex flex-col ${
                   featuredProjects.length === 1 && idx === 0 ? 'md:col-span-2 lg:col-span-3 lg:grid lg:grid-cols-12' : ''
@@ -254,7 +270,7 @@ export function HomePage({ data, onNavigate }: HomePageProps) {
       </section>
 
       {/* Featured Roles & Community Recognition */}
-      <section className="max-w-6xl mx-auto px-6 space-y-8">
+      <section data-reveal className="max-w-6xl mx-auto px-6 space-y-8">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
           <div className="space-y-1">
             <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
@@ -296,7 +312,7 @@ export function HomePage({ data, onNavigate }: HomePageProps) {
 
       {/* Featured Writing */}
       {settings.showBlog && featuredPosts.length > 0 && (
-        <section className="max-w-6xl mx-auto px-6 space-y-8">
+        <section data-reveal className="max-w-6xl mx-auto px-6 space-y-8">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
             <div className="space-y-1">
               <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
@@ -316,10 +332,11 @@ export function HomePage({ data, onNavigate }: HomePageProps) {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div data-reveal-stagger className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {featuredPosts.map((post) => (
               <article
                 key={post.id}
+                data-reveal-item
                 onClick={() => onNavigate(`/blog/${post.slug}`)}
                 className="group rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden cursor-pointer hover:border-slate-300 dark:hover:border-slate-700 transition-colors flex flex-col"
               >

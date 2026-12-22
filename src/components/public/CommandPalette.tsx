@@ -58,6 +58,8 @@ export function CommandPalette({ open, onClose, data, onNavigate }: CommandPalet
     const rawPages: PaletteItem[] = [
       { id: 'pg-home', group: 'Pages', label: 'Home', subtitle: 'Overview & featured work', icon: Compass, onSelect: () => go('/') },
       { id: 'pg-about', group: 'Pages', label: 'About', subtitle: 'Background & education', icon: FileText, onSelect: () => go('/about') },
+      { id: 'pg-gpe', group: 'Pages', label: 'Google Product Expert', subtitle: 'Volunteer community contributions', icon: Compass, onSelect: () => go('/google-product-expert') },
+      { id: 'pg-msa', group: 'Pages', label: 'Microsoft Student Ambassador', subtitle: 'Student community & tech learning', icon: Compass, onSelect: () => go('/microsoft-student-ambassador') },
       { id: 'pg-services', group: 'Pages', label: 'Services', subtitle: 'Development & community offerings', icon: Briefcase, onSelect: () => go('/services') },
       { id: 'pg-projects', group: 'Pages', label: 'Projects', subtitle: 'All published case studies', icon: FolderKanban, onSelect: () => go('/projects') },
       { id: 'pg-experience', group: 'Pages', label: 'Experience', subtitle: 'Verified roles & leadership', icon: Briefcase, onSelect: () => go('/experience') },
@@ -73,6 +75,8 @@ export function CommandPalette({ open, onClose, data, onNavigate }: CommandPalet
       const map: Record<string, string> = {
         'pg-home': '/',
         'pg-about': '/about',
+        'pg-gpe': '/google-product-expert',
+        'pg-msa': '/microsoft-student-ambassador',
         'pg-services': '/services',
         'pg-projects': '/projects',
         'pg-experience': '/experience',

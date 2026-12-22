@@ -1,12 +1,22 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { Menu, X, Sun, Moon, Search, ChevronDown } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext.tsx';
-import type { NavigationSetting, PageSetting, WebsiteSettings } from '../../shared/types.ts';
+import type {
+  BrandingSettings,
+  NavigationSetting,
+  PageSetting,
+  SocialLinkItem,
+  WebsiteSettings,
+} from '../../shared/types.ts';
+import { SocialLinksStrip } from '../ui/SocialIcons.tsx';
+import { sanitizeHref } from '../../shared/validation.ts';
 
 interface SiteHeaderProps {
   brandName: string;
   pathname: string;
   settings: WebsiteSettings;
+  branding?: BrandingSettings;
+  socialLinks?: SocialLinkItem[];
   pageSettings?: PageSetting[];
   navigationSettings?: NavigationSetting[];
   onNavigate: (path: string) => void;
@@ -29,6 +39,8 @@ const DEFAULT_NAV: NavigationSetting[] = [
   { label: 'Team', href: '/team', group: 'dropdown_credentials', enabled: true, sortOrder: 110 },
   { label: 'Skills', href: '/skills', group: 'dropdown_credentials', enabled: true, sortOrder: 120 },
   { label: 'Community', href: '/community', group: 'dropdown_credentials', enabled: true, sortOrder: 130 },
+  { label: 'Google Product Expert', href: '/google-product-expert', group: 'dropdown_credentials', enabled: true, sortOrder: 132 },
+  { label: 'Microsoft Student Ambassador', href: '/microsoft-student-ambassador', group: 'dropdown_credentials', enabled: true, sortOrder: 134 },
   { label: 'Blog', href: '/blog', group: 'primary', enabled: true, sortOrder: 140 },
 ];
 
@@ -36,12 +48,23 @@ export function SiteHeader({
   brandName,
   pathname,
   settings,
+  branding,
+  socialLinks = [],
   pageSettings = [],
   navigationSettings = [],
   onNavigate,
   onOpenSearch,
 }: SiteHeaderProps) {
   const { theme, toggleTheme } = useTheme();
+  const displayBrandName = branding?.brandName?.trim() || brandName;
+  const desktopLogoUrl = sanitizeHref(
+    theme === 'dark'
+      ? branding?.darkLogoUrl || branding?.logoUrl || branding?.lightLogoUrl
+      : branding?.lightLogoUrl || branding?.logoUrl || branding?.darkLogoUrl,
+  );
+  const mobileLogoUrl = sanitizeHref(branding?.mobileLogoUrl || desktopLogoUrl);
+  const logoMaxW = branding?.logoWidth ? Math.min(Math.max(branding.logoWidth, 24), 240) : 160;
+  const logoMaxH = branding?.logoHeight ? Math.min(Math.max(branding.logoHeight, 20), 64) : 36;
   const [mobileOpen, setMobileOpen] = useState(false);
   const [openDropdown, setOpenDropdown] = useState<DropdownKey>(null);
   const navRef = useRef<HTMLElement>(null);
@@ -114,9 +137,31 @@ export function SiteHeader({
         <button
           type="button"
           onClick={() => handleLink('/')}
-          className="text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+          aria-label={displayBrandName}
+          className="inline-flex items-center gap-2.5 text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
         >
-          {brandName}
+          {desktopLogoUrl ? (
+            <>
+              <img
+                src={desktopLogoUrl}
+                alt={branding?.siteTitle || displayBrandName}
+                style={{ maxWidth: `${logoMaxW}px`, maxHeight: `${logoMaxH}px` }}
+                className="hidden sm:block w-auto h-auto object-contain"
+              />
+              {mobileLogoUrl ? (
+                <img
+                  src={mobileLogoUrl}
+                  alt={branding?.siteTitle || displayBrandName}
+                  style={{ maxWidth: `${Math.min(logoMaxW, 130)}px`, maxHeight: `${Math.min(logoMaxH, 34)}px` }}
+                  className="sm:hidden w-auto h-auto object-contain"
+                />
+              ) : (
+                <span className="sm:hidden">{displayBrandName}</span>
+              )}
+            </>
+          ) : (
+            <span>{displayBrandName}</span>
+          )}
         </button>
 
         <nav
@@ -251,6 +296,9 @@ export function SiteHeader({
         </nav>
 
         <div className="hidden lg:flex items-center gap-2.5 shrink-0">
+          {socialLinks.length > 0 && (
+            <SocialLinksStrip links={socialLinks} placement="header" variant="compact" className="mr-0.5" />
+          )}
           {onOpenSearch && (
             <button
               type="button"

@@ -44,7 +44,38 @@ import type {
   NotificationCategory,
   NotificationSeverity,
   ContentStatus,
+  MaintenanceConfig,
+  MaintenanceHistoryEntry,
+  PublicMaintenanceInfo,
+  EvaluatedMaintenanceState,
+  SyncEventRecord,
+  SystemErrorEntry,
+  IdentityProfileLink,
+  ProgramShowcaseKey,
+  ProgramShowcaseConfig,
+  RedirectRule,
+  SeoAuditIssue,
+  SeoAuditReport,
+  BrandingSettings,
+  UploadSettings,
+  SocialLinkItem,
+  MediaUsageReference,
 } from '../src/shared/types.ts';
+import {
+  DEFAULT_BRANDING_SETTINGS,
+  DEFAULT_UPLOAD_SETTINGS,
+} from '../src/shared/mediaDefaults.ts';
+import { LOCAL_MEDIA_URL_EXPANDED_RE } from './mediaSecurity.ts';
+import {
+  DEFAULT_PROGRAM_SHOWCASES,
+  buildStructuredDataGraph,
+  collectSameAsUrls,
+} from '../src/shared/seoBuilder.ts';
+import {
+  DEFAULT_MAINTENANCE_CONFIG,
+  evaluateMaintenanceState,
+  toPublicMaintenanceInfo,
+} from '../src/shared/maintenance.ts';
 import { syncBus, type SyncEventPayload, type SyncVisibility } from './syncBus.ts';
 
 export type ManagedCollectionName =
@@ -66,6 +97,9 @@ export type ManagedCollectionName =
   | 'teamMembers'
   | 'pageSettings'
   | 'navigationSettings'
+  | 'identityLinks'
+  | 'socialLinks'
+  | 'redirectRules'
   | 'contactMessages'
   | 'mediaFiles'
   | 'notifications'
@@ -87,7 +121,9 @@ export type SortableCollectionName =
   | 'startups'
   | 'teamMembers'
   | 'pageSettings'
-  | 'navigationSettings';
+  | 'navigationSettings'
+  | 'identityLinks'
+  | 'socialLinks';
 
 const SORTABLE_COLLECTIONS = new Set<string>([
   'experiences',
@@ -106,12 +142,16 @@ const SORTABLE_COLLECTIONS = new Set<string>([
   'teamMembers',
   'pageSettings',
   'navigationSettings',
+  'identityLinks',
+  'socialLinks',
 ]);
 
 const ALWAYS_PUBLIC_COLLECTIONS = new Set<string>([
   'blogCategories',
   'pageSettings',
   'navigationSettings',
+  'identityLinks',
+  'socialLinks',
 ]);
 
 interface DbMeta {
@@ -123,6 +163,8 @@ interface PortfolioDbSchema {
   meta: DbMeta;
   profile: Profile;
   settings: WebsiteSettings;
+  branding: BrandingSettings;
+  uploadSettings: UploadSettings;
   experiences: Experience[];
   projects: Project[];
   certifications: Certification[];
@@ -141,6 +183,10 @@ interface PortfolioDbSchema {
   teamMembers: TeamMember[];
   pageSettings: PageSetting[];
   navigationSettings: NavigationSetting[];
+  identityLinks: IdentityProfileLink[];
+  socialLinks: SocialLinkItem[];
+  programShowcases: Record<ProgramShowcaseKey, ProgramShowcaseConfig>;
+  redirectRules: RedirectRule[];
   contactMessages: ContactMessage[];
   mediaFiles: MediaFile[];
   notifications: NotificationItem[];
@@ -148,6 +194,10 @@ interface PortfolioDbSchema {
   analytics: {
     views: Record<string, number>;
   };
+  maintenance: MaintenanceConfig;
+  maintenanceHistory: MaintenanceHistoryEntry[];
+  syncEvents: SyncEventRecord[];
+  systemErrors: SystemErrorEntry[];
 }
 
 export class ConflictError extends Error {
@@ -160,7 +210,7 @@ export class ConflictError extends Error {
 
 const ADMIN_ACTOR_UID = 'primary-admin';
 const ADMIN_ACTOR_LABEL = 'Administrator';
-const LOCAL_MEDIA_URL_RE = /\/api\/media\/file\/([a-f0-9-]{36}\.(?:jpg|jpeg|png|webp|gif|pdf))/gi;
+const LOCAL_MEDIA_URL_RE = LOCAL_MEDIA_URL_EXPANDED_RE;
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -183,6 +233,20 @@ function buildInitialDb(): PortfolioDbSchema {
     settings: {
       ...INITIAL_SETTINGS,
       id: 'site',
+      updatedBy: ADMIN_ACTOR_UID,
+      updatedAt: ts,
+    },
+    branding: {
+      ...DEFAULT_BRANDING_SETTINGS,
+      brandName: INITIAL_PROFILE.fullName,
+      siteTitle: INITIAL_SETTINGS.siteTitle,
+      heroImageUrl: INITIAL_PROFILE.heroImageUrl,
+      aboutImageUrl: INITIAL_PROFILE.avatarUrl,
+      updatedBy: ADMIN_ACTOR_UID,
+      updatedAt: ts,
+    },
+    uploadSettings: {
+      ...DEFAULT_UPLOAD_SETTINGS,
       updatedBy: ADMIN_ACTOR_UID,
       updatedAt: ts,
     },
@@ -269,11 +333,44 @@ function buildInitialDb(): PortfolioDbSchema {
       updatedBy: ADMIN_ACTOR_UID,
       updatedAt: ts,
     })),
+    identityLinks: [],
+    socialLinks: INITIAL_SETTINGS.contactEmail
+      ? [
+          {
+            id: 'social-starter-email',
+            platform: 'email',
+            customPlatformName: '',
+            label: 'Email',
+            url: `mailto:${INITIAL_SETTINGS.contactEmail}`,
+            icon: 'mail',
+            ariaLabel: `Send email to ${INITIAL_PROFILE.fullName}`,
+            openInNewTab: false,
+            enabled: true,
+            sortOrder: 10,
+            showInHeader: false,
+            showInHero: true,
+            showInAbout: true,
+            showInContact: true,
+            showInFooter: true,
+            createdAt: ts,
+            updatedAt: ts,
+          },
+        ]
+      : [],
+    programShowcases: {
+      googleProductExpert: { ...DEFAULT_PROGRAM_SHOWCASES.googleProductExpert, updatedAt: ts },
+      microsoftStudentAmbassador: { ...DEFAULT_PROGRAM_SHOWCASES.microsoftStudentAmbassador, updatedAt: ts },
+    },
+    redirectRules: [],
     contactMessages: [],
     mediaFiles: [],
     notifications: [],
     auditLogs: [],
     analytics: { views: {} },
+    maintenance: { ...DEFAULT_MAINTENANCE_CONFIG, updatedBy: ADMIN_ACTOR_UID, updatedAt: ts },
+    maintenanceHistory: [],
+    syncEvents: [],
+    systemErrors: [],
   };
 }
 
@@ -305,16 +402,21 @@ function extractMediaFilenamesFromValue(val: unknown, out: Set<string>): void {
 
 export class PortfolioStore {
   private readonly filePath: string;
+  private readonly dataDir: string;
   private db: PortfolioDbSchema;
   private cachedPublicJson: string | null = null;
   private cachedPublicEtag: string | null = null;
+  private lastObservedMaintenanceKey: string | null = null;
 
   constructor(dataDir: string) {
+    this.dataDir = dataDir;
     if (!fs.existsSync(dataDir)) {
       fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     }
     this.filePath = path.join(dataDir, 'portfolio-db.json');
     this.db = this.loadDb();
+    const initialEval = evaluateMaintenanceState(this.db.maintenance);
+    this.lastObservedMaintenanceKey = `${initialEval.active}:${initialEval.mode}`;
   }
 
   private loadDb(): PortfolioDbSchema {
@@ -334,6 +436,29 @@ export class PortfolioStore {
             : { version: 1, updatedAt: nowIso() },
         profile: parsed.profile ?? fallback.profile,
         settings: parsed.settings ?? fallback.settings,
+        branding: parsed.branding
+          ? {
+              ...DEFAULT_BRANDING_SETTINGS,
+              ...parsed.branding,
+              brandName: parsed.branding.brandName || (parsed.profile?.fullName ?? fallback.profile.fullName),
+              siteTitle: parsed.branding.siteTitle || (parsed.settings?.siteTitle ?? fallback.settings.siteTitle),
+            }
+          : {
+              ...DEFAULT_BRANDING_SETTINGS,
+              brandName: parsed.profile?.fullName ?? fallback.profile.fullName,
+              siteTitle: parsed.settings?.siteTitle ?? fallback.settings.siteTitle,
+              heroImageUrl: parsed.profile?.heroImageUrl ?? fallback.profile.heroImageUrl,
+              aboutImageUrl: parsed.profile?.avatarUrl ?? fallback.profile.avatarUrl,
+              logoUrl: parsed.settings?.siteLogoUrl ?? '',
+              updatedBy: ADMIN_ACTOR_UID,
+              updatedAt: nowIso(),
+            },
+        uploadSettings: parsed.uploadSettings
+          ? {
+              ...DEFAULT_UPLOAD_SETTINGS,
+              ...parsed.uploadSettings,
+            }
+          : { ...DEFAULT_UPLOAD_SETTINGS, updatedBy: ADMIN_ACTOR_UID, updatedAt: nowIso() },
         experiences: Array.isArray(parsed.experiences) ? parsed.experiences : fallback.experiences,
         projects: Array.isArray(parsed.projects) ? parsed.projects : fallback.projects,
         certifications: Array.isArray(parsed.certifications) ? parsed.certifications : [],
@@ -356,6 +481,19 @@ export class PortfolioStore {
         navigationSettings: Array.isArray(parsed.navigationSettings)
           ? parsed.navigationSettings
           : fallback.navigationSettings,
+        identityLinks: Array.isArray(parsed.identityLinks) ? parsed.identityLinks : [],
+        socialLinks: Array.isArray(parsed.socialLinks) ? parsed.socialLinks : fallback.socialLinks,
+        programShowcases: {
+          googleProductExpert: {
+            ...DEFAULT_PROGRAM_SHOWCASES.googleProductExpert,
+            ...(parsed.programShowcases?.googleProductExpert || {}),
+          },
+          microsoftStudentAmbassador: {
+            ...DEFAULT_PROGRAM_SHOWCASES.microsoftStudentAmbassador,
+            ...(parsed.programShowcases?.microsoftStudentAmbassador || {}),
+          },
+        },
+        redirectRules: Array.isArray(parsed.redirectRules) ? parsed.redirectRules : [],
         contactMessages: Array.isArray(parsed.contactMessages) ? parsed.contactMessages : [],
         mediaFiles: Array.isArray(parsed.mediaFiles) ? parsed.mediaFiles : [],
         notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
@@ -364,15 +502,59 @@ export class PortfolioStore {
           parsed.analytics && typeof parsed.analytics.views === 'object' && parsed.analytics.views !== null
             ? { views: { ...parsed.analytics.views } }
             : { views: {} },
+        maintenance: parsed.maintenance
+          ? {
+              ...DEFAULT_MAINTENANCE_CONFIG,
+              ...parsed.maintenance,
+              allowedIps: Array.isArray(parsed.maintenance.allowedIps) ? parsed.maintenance.allowedIps : [],
+            }
+          : { ...DEFAULT_MAINTENANCE_CONFIG, updatedBy: ADMIN_ACTOR_UID, updatedAt: nowIso() },
+        maintenanceHistory: Array.isArray(parsed.maintenanceHistory) ? parsed.maintenanceHistory : [],
+        syncEvents: Array.isArray(parsed.syncEvents) ? parsed.syncEvents : [],
+        systemErrors: Array.isArray(parsed.systemErrors) ? parsed.systemErrors : [],
       };
+
+      // Additive migration for dedicated SEO identity pages & nav links (never overwrites user-edited records)
+      let migratedSeoEntries = false;
+      const existingPageSlugs = new Set(loaded.pageSettings.map((p) => p.slug));
+      for (const starterPage of fallback.pageSettings) {
+        if (
+          (starterPage.slug === '/google-product-expert' || starterPage.slug === '/microsoft-student-ambassador') &&
+          !existingPageSlugs.has(starterPage.slug)
+        ) {
+          loaded.pageSettings.push(starterPage);
+          migratedSeoEntries = true;
+        }
+      }
+      const existingNavHrefs = new Set(loaded.navigationSettings.map((n) => n.href));
+      for (const starterNav of fallback.navigationSettings) {
+        if (
+          (starterNav.href === '/google-product-expert' || starterNav.href === '/microsoft-student-ambassador') &&
+          !existingNavHrefs.has(starterNav.href)
+        ) {
+          loaded.navigationSettings.push(starterNav);
+          migratedSeoEntries = true;
+        }
+      }
       if (
+        migratedSeoEntries ||
         !parsed.meta ||
         !parsed.analytics ||
+        !parsed.maintenance ||
+        !Array.isArray(parsed.maintenanceHistory) ||
+        !Array.isArray(parsed.syncEvents) ||
+        !Array.isArray(parsed.systemErrors) ||
         !Array.isArray(parsed.services) ||
         !Array.isArray(parsed.speakingTopics) ||
         !Array.isArray(parsed.pricingPackages) ||
         !Array.isArray(parsed.pageSettings) ||
-        !Array.isArray(parsed.navigationSettings)
+        !Array.isArray(parsed.navigationSettings) ||
+        !Array.isArray(parsed.identityLinks) ||
+        !parsed.programShowcases ||
+        !Array.isArray(parsed.redirectRules) ||
+        !parsed.branding ||
+        !parsed.uploadSettings ||
+        !Array.isArray(parsed.socialLinks)
       ) {
         this.writeDbAtomic(loaded);
       }
@@ -409,19 +591,28 @@ export class PortfolioStore {
       const { result, sync } = mutator(this.db);
       if (sync) {
         const ts = nowIso();
+        const nextVersion = (this.db.meta?.version || 0) + 1;
         this.db.meta = {
-          version: (this.db.meta?.version || 0) + 1,
+          version: nextVersion,
           updatedAt: ts,
         };
+        const eventRecord: SyncEventRecord = {
+          ...sync,
+          version: nextVersion,
+          updatedAt: ts,
+        };
+        if (!Array.isArray(this.db.syncEvents)) {
+          this.db.syncEvents = [];
+        }
+        this.db.syncEvents.push(eventRecord);
+        if (this.db.syncEvents.length > 100) {
+          this.db.syncEvents = this.db.syncEvents.slice(-100);
+        }
         this.writeDbAtomic(this.db);
         if (sync.visibility === 'public_changed') {
           this.invalidatePublicCache();
         }
-        syncBus.broadcast({
-          ...sync,
-          version: this.db.meta.version,
-          updatedAt: ts,
-        });
+        syncBus.broadcast(eventRecord);
       } else {
         this.writeDbAtomic(this.db);
       }
@@ -511,6 +702,7 @@ export class PortfolioStore {
       updatedAt: this.db.meta.updatedAt,
       profile: this.db.profile,
       settings: this.db.settings,
+      branding: this.db.branding,
       experiences: sortByOrder(this.db.experiences.filter((x) => x.status === 'published')),
       projects: sortByOrder(this.db.projects.filter((x) => x.status === 'published')),
       certifications: sortByOrder(this.db.certifications.filter((x) => x.status === 'published')),
@@ -531,6 +723,10 @@ export class PortfolioStore {
       teamMembers: sortByOrder(this.db.teamMembers.filter((x) => x.status === 'published' && x.isActive !== false)),
       pageSettings: sortByOrder(this.db.pageSettings),
       navigationSettings: sortByOrder(this.db.navigationSettings),
+      identityLinks: sortByOrder(this.db.identityLinks),
+      socialLinks: sortByOrder((this.db.socialLinks || []).filter((x) => x.enabled !== false)),
+      programShowcases: this.db.programShowcases,
+      maintenance: toPublicMaintenanceInfo(this.db.maintenance),
     };
 
     const json = JSON.stringify(payload);
@@ -579,105 +775,285 @@ export class PortfolioStore {
   public getSeoMetaForPath(
     pathname: string,
     baseUrl: string,
-  ): { title: string; description: string; ogImage: string; canonicalUrl: string; ogType: 'website' | 'article' } {
-    const cleanBase = baseUrl.replace(/\/$/, '');
-    const defaultTitle = this.db.settings.siteTitle || `${this.db.profile.fullName} — Portfolio`;
-    const defaultDesc = this.db.settings.metaDescription || this.db.profile.shortBio;
-    const defaultImg = this.db.settings.ogImageUrl || this.db.profile.heroImageUrl || '';
+  ): {
+    title: string;
+    description: string;
+    ogImage: string;
+    canonicalUrl: string;
+    ogType: 'website' | 'article';
+    robots: string;
+    keywords: string;
+    googleSiteVerification: string;
+    jsonLd: Record<string, unknown>;
+    noscriptTitle: string;
+    noscriptBody: string;
+    noscriptLinks: Array<{ label: string; href: string }>;
+  } {
+    const cleanBase = baseUrl.replace(/\/+$/, '');
+    const normalizedPath = pathname.length > 1 ? pathname.replace(/\/+$/, '') : '/';
+    const settings = this.db.settings;
+    const profile = this.db.profile;
+    const defaultTitle = settings.siteTitle || `${profile.fullName} — Portfolio`;
+    const defaultDesc = settings.metaDescription || profile.shortBio;
+    const defaultImg = settings.ogImageUrl || profile.avatarUrl || profile.heroImageUrl || '';
+    const defaultRobots = `${settings.defaultRobotsIndex === false ? 'noindex' : 'index'}, ${settings.defaultRobotsFollow === false ? 'nofollow' : 'follow'}`;
+    const googleSiteVerification = settings.googleSiteVerification || '';
     const resolveImg = (img: string) => {
       if (!img) return '';
       if (img.startsWith('http://') || img.startsWith('https://')) return img;
       return `${cleanBase}${img.startsWith('/') ? '' : '/'}${img}`;
     };
 
-    if (pathname.startsWith('/projects/')) {
-      const slug = decodeURIComponent(pathname.slice('/projects/'.length).replace(/\/$/, ''));
+    const coreNoscriptLinks = [
+      { label: 'Home', href: '/' },
+      { label: 'About', href: '/about' },
+      { label: 'Google Product Expert', href: '/google-product-expert' },
+      { label: 'Microsoft Student Ambassador', href: '/microsoft-student-ambassador' },
+      { label: 'Projects', href: '/projects' },
+      { label: 'Experience', href: '/experience' },
+      { label: 'Speaking', href: '/speaking' },
+      { label: 'Blog', href: '/blog' },
+      { label: 'Contact', href: '/contact' },
+    ];
+
+    if (normalizedPath.startsWith('/projects/')) {
+      const slug = decodeURIComponent(normalizedPath.slice('/projects/'.length));
       const proj = this.db.projects.find((p) => p.slug === slug && p.status === 'published');
       if (proj) {
+        const title = `${proj.title} — ${profile.fullName}`;
+        const description = proj.summary;
+        const canonicalUrl = `${cleanBase}/projects/${encodeURIComponent(proj.slug)}`;
         return {
-          title: `${proj.title} — ${this.db.profile.fullName}`,
-          description: proj.summary,
+          title,
+          description,
           ogImage: resolveImg(proj.coverImageUrl || defaultImg),
-          canonicalUrl: `${cleanBase}/projects/${encodeURIComponent(proj.slug)}`,
+          canonicalUrl,
           ogType: 'article',
+          robots: defaultRobots,
+          keywords: (proj.techStack || []).join(', '),
+          googleSiteVerification,
+          jsonLd: buildStructuredDataGraph({
+            baseUrl: cleanBase,
+            pathname: `/projects/${proj.slug}`,
+            profile,
+            settings,
+            identityLinks: this.db.identityLinks,
+            programShowcases: this.db.programShowcases,
+            pageTitle: title,
+            pageDescription: description,
+            breadcrumbs: [
+              { name: 'Home', path: '/' },
+              { name: 'Projects', path: '/projects' },
+              { name: proj.title, path: `/projects/${proj.slug}` },
+            ],
+            project: proj,
+          }),
+          noscriptTitle: proj.title,
+          noscriptBody: proj.description || proj.summary,
+          noscriptLinks: coreNoscriptLinks,
         };
       }
     }
 
-    if (pathname.startsWith('/blog/')) {
-      const slug = decodeURIComponent(pathname.slice('/blog/'.length).replace(/\/$/, ''));
+    if (normalizedPath.startsWith('/blog/')) {
+      const slug = decodeURIComponent(normalizedPath.slice('/blog/'.length));
       const post = this.db.blogPosts.find((p) => p.slug === slug && p.status === 'published');
       if (post) {
+        const title = post.seoTitle || `${post.title} — ${profile.fullName}`;
+        const description = post.seoDescription || post.excerpt;
+        const canonicalUrl = `${cleanBase}/blog/${encodeURIComponent(post.slug)}`;
         return {
-          title: post.seoTitle || `${post.title} — ${this.db.profile.fullName}`,
-          description: post.seoDescription || post.excerpt,
+          title,
+          description,
           ogImage: resolveImg(post.coverImageUrl || defaultImg),
-          canonicalUrl: `${cleanBase}/blog/${encodeURIComponent(post.slug)}`,
+          canonicalUrl,
           ogType: 'article',
+          robots: defaultRobots,
+          keywords: (post.tags || []).join(', '),
+          googleSiteVerification,
+          jsonLd: buildStructuredDataGraph({
+            baseUrl: cleanBase,
+            pathname: `/blog/${post.slug}`,
+            profile,
+            settings,
+            identityLinks: this.db.identityLinks,
+            programShowcases: this.db.programShowcases,
+            pageTitle: title,
+            pageDescription: description,
+            breadcrumbs: [
+              { name: 'Home', path: '/' },
+              { name: 'Blog', path: '/blog' },
+              { name: post.title, path: `/blog/${post.slug}` },
+            ],
+            blogPost: post,
+          }),
+          noscriptTitle: post.title,
+          noscriptBody: post.excerpt,
+          noscriptLinks: coreNoscriptLinks,
         };
       }
     }
 
-    const pageConfig = this.db.pageSettings.find((p) => p.slug === pathname);
+    if (normalizedPath === '/google-product-expert' || normalizedPath === '/microsoft-student-ambassador') {
+      const showcaseKey: ProgramShowcaseKey =
+        normalizedPath === '/google-product-expert' ? 'googleProductExpert' : 'microsoftStudentAmbassador';
+      const showcase = this.db.programShowcases[showcaseKey];
+      const pageConfig = this.db.pageSettings.find((p) => p.slug === normalizedPath);
+      const title = pageConfig?.seoTitle || showcase.seoTitle || `${profile.fullName} — ${showcase.designation}`;
+      const description = pageConfig?.seoDescription || showcase.seoDescription || showcase.summary;
+      const robots =
+        pageConfig?.enabled === false || pageConfig?.robotsIndex === false || settings.defaultRobotsIndex === false
+          ? 'noindex, nofollow'
+          : `index, ${pageConfig?.robotsFollow === false || settings.defaultRobotsFollow === false ? 'nofollow' : 'follow'}`;
+      const canonicalUrl = pageConfig?.canonicalUrl
+        ? pageConfig.canonicalUrl.startsWith('http')
+          ? pageConfig.canonicalUrl
+          : `${cleanBase}${pageConfig.canonicalUrl}`
+        : `${cleanBase}${normalizedPath}`;
+      return {
+        title,
+        description,
+        ogImage: resolveImg(pageConfig?.ogImageUrl || showcase.badgeImageUrl || defaultImg),
+        canonicalUrl,
+        ogType: 'website',
+        robots,
+        keywords: (pageConfig?.editorialKeywords || []).join(', '),
+        googleSiteVerification,
+        jsonLd: buildStructuredDataGraph({
+          baseUrl: cleanBase,
+          pathname: normalizedPath,
+          profile,
+          settings,
+          identityLinks: this.db.identityLinks,
+          programShowcases: this.db.programShowcases,
+          pageTitle: title,
+          pageDescription: description,
+          pageSchemaType: 'ProfilePage',
+          breadcrumbs: [
+            { name: 'Home', path: '/' },
+            { name: showcase.designation, path: normalizedPath },
+          ],
+        }),
+        noscriptTitle: showcase.headline,
+        noscriptBody: `${showcase.summary} ${showcase.nonEmploymentNote}`,
+        noscriptLinks: coreNoscriptLinks,
+      };
+    }
+
+    const pageConfig = this.db.pageSettings.find((p) => p.slug === normalizedPath);
     const staticTitles: Record<string, string> = {
       '/': defaultTitle,
-      '/about': `About — ${this.db.profile.fullName}`,
-      '/services': `Services — ${this.db.profile.fullName}`,
-      '/experience': `Experience — ${this.db.profile.fullName}`,
-      '/speaking': `Speaking — ${this.db.profile.fullName}`,
-      '/pricing': `Pricing — ${this.db.profile.fullName}`,
-      '/clients': `Clients — ${this.db.profile.fullName}`,
-      '/certificates': `Certificates — ${this.db.profile.fullName}`,
-      '/certifications': `Certificates — ${this.db.profile.fullName}`,
-      '/coding-profiles': `Coding Profiles — ${this.db.profile.fullName}`,
-      '/startups': `Startups — ${this.db.profile.fullName}`,
-      '/team': `Team — ${this.db.profile.fullName}`,
-      '/projects': `Projects — ${this.db.profile.fullName}`,
-      '/skills': `Skills — ${this.db.profile.fullName}`,
-      '/community': `Community — ${this.db.profile.fullName}`,
-      '/blog': `Blog — ${this.db.profile.fullName}`,
-      '/contact': `Contact — ${this.db.profile.fullName}`,
+      '/about': `About ${profile.fullName} — BCA Student & Developer`,
+      '/services': `Services — ${profile.fullName}`,
+      '/experience': `Experience — ${profile.fullName}`,
+      '/speaking': `Speaking & Talks — ${profile.fullName}`,
+      '/pricing': `Pricing — ${profile.fullName}`,
+      '/clients': `Clients — ${profile.fullName}`,
+      '/certificates': `Certificates — ${profile.fullName}`,
+      '/certifications': `Certificates — ${profile.fullName}`,
+      '/coding-profiles': `Coding Profiles — ${profile.fullName}`,
+      '/startups': `Startups & Ventures — ${profile.fullName}`,
+      '/team': `Team & Collaborators — ${profile.fullName}`,
+      '/projects': `Projects — ${profile.fullName}`,
+      '/skills': `Technical Skills — ${profile.fullName}`,
+      '/community': `Community Contributions — ${profile.fullName}`,
+      '/blog': `Blog & Technical Writing — ${profile.fullName}`,
+      '/contact': `Contact ${profile.fullName}`,
     };
 
     const resolvedTitle =
       pageConfig?.seoTitle ||
-      (pageConfig?.title && pathname !== '/' ? `${pageConfig.title} — ${this.db.profile.fullName}` : '') ||
-      staticTitles[pathname] ||
+      staticTitles[normalizedPath] ||
+      (pageConfig?.title && normalizedPath !== '/' ? `${pageConfig.title} — ${profile.fullName}` : '') ||
       defaultTitle;
     const resolvedDesc = pageConfig?.seoDescription || pageConfig?.description || defaultDesc;
     const resolvedImg = resolveImg(pageConfig?.ogImageUrl || pageConfig?.bannerUrl || defaultImg);
+    const isNoIndex = pageConfig?.enabled === false || pageConfig?.robotsIndex === false || settings.defaultRobotsIndex === false;
+    const isNoFollow = pageConfig?.robotsFollow === false || settings.defaultRobotsFollow === false;
+    const robots = `${isNoIndex ? 'noindex' : 'index'}, ${isNoFollow ? 'nofollow' : 'follow'}`;
+    const canonicalPath = normalizedPath === '/certifications' ? '/certificates' : normalizedPath;
+    const canonicalUrl = pageConfig?.canonicalUrl
+      ? pageConfig.canonicalUrl.startsWith('http')
+        ? pageConfig.canonicalUrl
+        : `${cleanBase}${pageConfig.canonicalUrl}`
+      : `${cleanBase}${canonicalPath === '/' ? '' : canonicalPath}`;
+
+    const breadcrumbs =
+      canonicalPath !== '/'
+        ? [
+            { name: 'Home', path: '/' },
+            { name: pageConfig?.title || canonicalPath.slice(1).replace(/-/g, ' '), path: canonicalPath },
+          ]
+        : undefined;
 
     return {
       title: resolvedTitle,
       description: resolvedDesc,
       ogImage: resolvedImg,
-      canonicalUrl: `${cleanBase}${pathname === '/' ? '' : pathname}`,
+      canonicalUrl,
       ogType: 'website',
+      robots,
+      keywords: (pageConfig?.editorialKeywords || []).join(', '),
+      googleSiteVerification,
+      jsonLd: buildStructuredDataGraph({
+        baseUrl: cleanBase,
+        pathname: canonicalPath,
+        profile,
+        settings,
+        identityLinks: this.db.identityLinks,
+        programShowcases: this.db.programShowcases,
+        pageTitle: resolvedTitle,
+        pageDescription: resolvedDesc,
+        pageSchemaType: pageConfig?.schemaType,
+        breadcrumbs,
+        speakingEvents: canonicalPath === '/speaking' ? this.db.speakingEvents : undefined,
+        clients: canonicalPath === '/clients' ? this.db.clients : undefined,
+      }),
+      noscriptTitle: normalizedPath === '/' ? `${profile.fullName} — ${profile.tagline}` : resolvedTitle,
+      noscriptBody:
+        normalizedPath === '/'
+          ? `${profile.shortBio} ${profile.educationDegree ? `Education: ${profile.educationDegree}, ${profile.educationInstitution}.` : ''}`.trim()
+          : resolvedDesc,
+      noscriptLinks: coreNoscriptLinks,
     };
   }
 
   public getEnabledPageRoutes(): string[] {
-    const routes = this.db.pageSettings
-      .filter((p) => p.enabled !== false && p.slug.startsWith('/'))
+    const settings = this.db.settings;
+    if (settings.defaultRobotsIndex === false) return [];
+
+    const filtered = this.db.pageSettings
+      .filter((p) => {
+        if (p.enabled === false) return false;
+        if (p.robotsIndex === false) return false;
+        if (!p.slug.startsWith('/') || p.slug.startsWith('/admin')) return false;
+        if (p.slug === '/certifications') return false;
+        if (p.slug === '/blog' && settings.showBlog === false) return false;
+        if (p.slug === '/certificates' && settings.showCertifications === false) return false;
+        if (p.slug === '/community' && settings.showCommunity === false) return false;
+        return true;
+      })
       .map((p) => p.slug);
-    return routes.length > 0
-      ? routes
-      : [
-          '/',
-          '/about',
-          '/services',
-          '/experience',
-          '/speaking',
-          '/pricing',
-          '/clients',
-          '/certificates',
-          '/coding-profiles',
-          '/startups',
-          '/team',
-          '/projects',
-          '/blog',
-          '/contact',
-        ];
+
+    if (filtered.length > 0) return filtered;
+    return [
+      '/',
+      '/about',
+      '/google-product-expert',
+      '/microsoft-student-ambassador',
+      '/services',
+      '/experience',
+      '/speaking',
+      '/pricing',
+      '/clients',
+      '/certificates',
+      '/coding-profiles',
+      '/startups',
+      '/team',
+      '/projects',
+      '/blog',
+      '/contact',
+    ];
   }
 
   public reorderCollection(
@@ -753,6 +1129,9 @@ export class PortfolioStore {
     teamMembers?: TeamMember[];
     pageSettings?: PageSetting[];
     navigationSettings?: NavigationSetting[];
+    identityLinks?: IdentityProfileLink[];
+    programShowcases?: Partial<Record<ProgramShowcaseKey, ProgramShowcaseConfig>>;
+    redirectRules?: RedirectRule[];
     contactMessages?: ContactMessage[];
     mediaFiles?: MediaFile[];
   }): { version: number; updatedAt: string; counts: Record<string, number> } {
@@ -920,6 +1299,39 @@ export class PortfolioStore {
           updatedBy: ADMIN_ACTOR_UID,
           updatedAt: x.updatedAt || ts,
           sortOrder: Number.isFinite(x.sortOrder) ? x.sortOrder : (idx + 1) * 10,
+        }));
+      }
+      if (Array.isArray(snapshot.identityLinks)) {
+        draft.identityLinks = snapshot.identityLinks.map((x, idx) => ({
+          ...x,
+          id: x.id || makeId('idl'),
+          createdAt: x.createdAt || ts,
+          updatedAt: x.updatedAt || ts,
+          sortOrder: Number.isFinite(x.sortOrder) ? x.sortOrder : (idx + 1) * 10,
+        }));
+      }
+      if (snapshot.programShowcases && typeof snapshot.programShowcases === 'object') {
+        if (snapshot.programShowcases.googleProductExpert) {
+          draft.programShowcases.googleProductExpert = {
+            ...DEFAULT_PROGRAM_SHOWCASES.googleProductExpert,
+            ...snapshot.programShowcases.googleProductExpert,
+            updatedAt: ts,
+          };
+        }
+        if (snapshot.programShowcases.microsoftStudentAmbassador) {
+          draft.programShowcases.microsoftStudentAmbassador = {
+            ...DEFAULT_PROGRAM_SHOWCASES.microsoftStudentAmbassador,
+            ...snapshot.programShowcases.microsoftStudentAmbassador,
+            updatedAt: ts,
+          };
+        }
+      }
+      if (Array.isArray(snapshot.redirectRules)) {
+        draft.redirectRules = snapshot.redirectRules.map((x) => ({
+          ...x,
+          id: x.id || makeId('rdr'),
+          createdAt: x.createdAt || ts,
+          updatedAt: x.updatedAt || ts,
         }));
       }
       if (Array.isArray(snapshot.contactMessages)) {
@@ -1193,6 +1605,12 @@ export class PortfolioStore {
         throw new ConflictError(`Page settings for "${payload.slug}" already exist.`);
       }
     }
+    if (name === 'redirectRules' && typeof payload.fromPath === 'string') {
+      const target = payload.fromPath.toLowerCase();
+      if (draft.redirectRules.some((r) => r.id !== excludeId && r.fromPath.toLowerCase() === target)) {
+        throw new ConflictError(`A redirect rule for "${payload.fromPath}" already exists.`);
+      }
+    }
   }
 
   public createContent(
@@ -1290,6 +1708,47 @@ export class PortfolioStore {
             post.categoryName = updated.name;
             post.updatedAt = nowIso();
           }
+        }
+      }
+
+      // Automatically preserve SEO equity with 301 redirect when a published item's slug changes
+      if (
+        (name === 'projects' || name === 'blogPosts') &&
+        existing.status === 'published' &&
+        typeof existing.slug === 'string' &&
+        typeof updated.slug === 'string' &&
+        existing.slug !== updated.slug
+      ) {
+        const prefix = name === 'projects' ? '/projects/' : '/blog/';
+        const fromPath = `${prefix}${existing.slug}`;
+        const toPath = `${prefix}${updated.slug}`;
+        if (!Array.isArray(draft.redirectRules)) draft.redirectRules = [];
+        // Update any existing rule targeting the old path to avoid redirect chains
+        for (const rule of draft.redirectRules) {
+          if (rule.toPath === fromPath && rule.statusCode !== 410) {
+            rule.toPath = toPath;
+            rule.updatedAt = nowIso();
+          }
+        }
+        // Remove any inverse rule to prevent circular redirect loops
+        draft.redirectRules = draft.redirectRules.filter((r) => !(r.fromPath === toPath && r.toPath === fromPath));
+        const existingRule = draft.redirectRules.find((r) => r.fromPath === fromPath);
+        if (existingRule) {
+          existingRule.toPath = toPath;
+          existingRule.statusCode = 301;
+          existingRule.enabled = true;
+          existingRule.updatedAt = nowIso();
+        } else {
+          draft.redirectRules.unshift({
+            id: makeId('rdr'),
+            fromPath,
+            toPath,
+            statusCode: 301,
+            reason: `Auto-created when ${name === 'projects' ? 'project' : 'blog post'} slug changed`,
+            enabled: true,
+            createdAt: nowIso(),
+            updatedAt: nowIso(),
+          });
         }
       }
 
@@ -1445,10 +1904,243 @@ export class PortfolioStore {
     });
   }
 
+  public getBrandingSettings(): BrandingSettings {
+    return {
+      ...DEFAULT_BRANDING_SETTINGS,
+      ...(this.db.branding || {}),
+    };
+  }
+
+  public saveBrandingSettings(
+    data: Omit<BrandingSettings, 'updatedBy' | 'updatedAt'>,
+  ): BrandingSettings {
+    return this.runTransaction((draft) => {
+      const ts = nowIso();
+      const saved: BrandingSettings = {
+        ...data,
+        updatedBy: ADMIN_ACTOR_UID,
+        updatedAt: ts,
+      };
+      draft.branding = saved;
+      // Keep core site title/logo synchronized when updated in Branding
+      if (saved.logoUrl) {
+        draft.settings = { ...draft.settings, siteLogoUrl: saved.logoUrl, updatedAt: ts };
+      }
+      if (saved.siteTitle) {
+        draft.settings = { ...draft.settings, siteTitle: saved.siteTitle, updatedAt: ts };
+      }
+      this.pushAuditLog(draft, 'UPDATE', 'branding', 'global', 'Updated global branding and appearance settings');
+      this.pushNotification(draft, {
+        title: 'Branding updated',
+        message: 'Logos, favicon, and brand appearance synced live across the site.',
+        category: 'content',
+        relatedModule: 'branding',
+        relatedId: 'global',
+      });
+      return {
+        result: saved,
+        sync: { module: 'branding', action: 'update', recordId: 'global', visibility: 'public_changed' },
+      };
+    });
+  }
+
+  public getUploadSettings(): UploadSettings {
+    return {
+      ...DEFAULT_UPLOAD_SETTINGS,
+      ...(this.db.uploadSettings || {}),
+    };
+  }
+
+  public saveUploadSettings(
+    data: Omit<UploadSettings, 'updatedBy' | 'updatedAt'>,
+  ): UploadSettings {
+    return this.runTransaction((draft) => {
+      const ts = nowIso();
+      const saved: UploadSettings = {
+        ...data,
+        maxImageSizeMb: Math.min(Math.max(Number(data.maxImageSizeMb) || 5, 1), 20),
+        maxDocumentSizeMb: Math.min(Math.max(Number(data.maxDocumentSizeMb) || 10, 1), 25),
+        updatedBy: ADMIN_ACTOR_UID,
+        updatedAt: ts,
+      };
+      draft.uploadSettings = saved;
+      this.pushAuditLog(draft, 'UPDATE', 'uploadSettings', 'global', 'Updated media upload policy settings');
+      return {
+        result: saved,
+        sync: { module: 'uploadSettings', action: 'update', recordId: 'global', visibility: 'admin_only' },
+      };
+    });
+  }
+
+  public getMediaFileById(id: string): MediaFile | null {
+    return this.db.mediaFiles.find((m) => m.id === id) ?? null;
+  }
+
+  public updateMediaFileMetadata(
+    id: string,
+    updates: Partial<Pick<MediaFile, 'originalName' | 'category' | 'altText' | 'title' | 'description' | 'aspectRatio' | 'objectPosition'>>,
+  ): MediaFile | null {
+    return this.runTransaction((draft) => {
+      const idx = draft.mediaFiles.findIndex((m) => m.id === id);
+      if (idx === -1) return { result: null };
+      const existing = draft.mediaFiles[idx];
+      const updated: MediaFile = {
+        ...existing,
+        ...updates,
+        updatedAt: nowIso(),
+      };
+      draft.mediaFiles[idx] = updated;
+      this.pushAuditLog(draft, 'UPDATE', 'mediaFiles', id, `Updated metadata for ${updated.originalName}`);
+      return {
+        result: updated,
+        sync: { module: 'mediaFiles', action: 'update', recordId: id, visibility: 'admin_only' },
+      };
+    });
+  }
+
+  public replaceMediaFile(
+    id: string,
+    replacement: {
+      filename: string;
+      originalName: string;
+      mimeType: string;
+      sizeBytes: number;
+      url: string;
+    },
+  ): { updated: MediaFile; oldFilename: string | null } | null {
+    return this.runTransaction((draft) => {
+      const idx = draft.mediaFiles.findIndex((m) => m.id === id);
+      if (idx === -1) return { result: null };
+      const existing = draft.mediaFiles[idx];
+      const oldUrl = existing.url;
+      const oldFilename = existing.storageType === 'local_server' ? existing.filename : null;
+      const updated: MediaFile = {
+        ...existing,
+        filename: replacement.filename,
+        originalName: replacement.originalName,
+        mimeType: replacement.mimeType,
+        sizeBytes: replacement.sizeBytes,
+        url: replacement.url,
+        storageType: 'local_server',
+        updatedAt: nowIso(),
+      };
+      draft.mediaFiles[idx] = updated;
+
+      // Update any exact string references across the DB so replacing keeps live pages intact
+      const replaceUrlDeep = (obj: unknown): unknown => {
+        if (typeof obj === 'string') {
+          return obj === oldUrl ? replacement.url : obj;
+        }
+        if (Array.isArray(obj)) {
+          return obj.map(replaceUrlDeep);
+        }
+        if (obj && typeof obj === 'object') {
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(obj)) {
+            out[k] = replaceUrlDeep(v);
+          }
+          return out;
+        }
+        return obj;
+      };
+
+      if (oldUrl && oldUrl !== replacement.url) {
+        draft.profile = replaceUrlDeep(draft.profile) as Profile;
+        draft.settings = replaceUrlDeep(draft.settings) as WebsiteSettings;
+        draft.branding = replaceUrlDeep(draft.branding) as BrandingSettings;
+        draft.experiences = replaceUrlDeep(draft.experiences) as Experience[];
+        draft.projects = replaceUrlDeep(draft.projects) as Project[];
+        draft.certifications = replaceUrlDeep(draft.certifications) as Certification[];
+        draft.communityActivities = replaceUrlDeep(draft.communityActivities) as CommunityActivity[];
+        draft.blogPosts = replaceUrlDeep(draft.blogPosts) as BlogPost[];
+        draft.services = replaceUrlDeep(draft.services) as ServiceItem[];
+        draft.speakingEvents = replaceUrlDeep(draft.speakingEvents) as SpeakingEvent[];
+        draft.clients = replaceUrlDeep(draft.clients) as ClientItem[];
+        draft.testimonials = replaceUrlDeep(draft.testimonials) as TestimonialItem[];
+        draft.codingProfiles = replaceUrlDeep(draft.codingProfiles) as CodingProfile[];
+        draft.startups = replaceUrlDeep(draft.startups) as StartupItem[];
+        draft.teamMembers = replaceUrlDeep(draft.teamMembers) as TeamMember[];
+        draft.pageSettings = replaceUrlDeep(draft.pageSettings) as PageSetting[];
+        draft.programShowcases = replaceUrlDeep(draft.programShowcases) as Record<ProgramShowcaseKey, ProgramShowcaseConfig>;
+        draft.maintenance = replaceUrlDeep(draft.maintenance) as MaintenanceConfig;
+      }
+
+      this.pushAuditLog(draft, 'REPLACE', 'mediaFiles', id, `Replaced media file ${existing.originalName} with ${replacement.originalName}`);
+      return {
+        result: { updated, oldFilename },
+        sync: { module: 'mediaFiles', action: 'update', recordId: id, visibility: 'public_changed' },
+      };
+    });
+  }
+
+  public getMediaUsage(mediaUrlOrFilename: string): MediaUsageReference[] {
+    if (!mediaUrlOrFilename) return [];
+    const needles = new Set<string>([mediaUrlOrFilename]);
+    const match = mediaUrlOrFilename.match(/\/api\/media\/file\/([^/?#]+)/);
+    if (match?.[1]) {
+      needles.add(match[1]);
+      needles.add(`/api/media/file/${match[1]}`);
+    }
+
+    const refs: MediaUsageReference[] = [];
+    const scanObj = (obj: unknown, module: string, id: string, label: string, fieldPrefix = '') => {
+      if (typeof obj === 'string') {
+        for (const n of needles) {
+          if (n && obj.includes(n)) {
+            refs.push({ module, id, label, field: fieldPrefix || 'url' });
+            return;
+          }
+        }
+        return;
+      }
+      if (Array.isArray(obj)) {
+        obj.forEach((item, idx) => scanObj(item, module, id, label, `${fieldPrefix}[${idx}]`));
+        return;
+      }
+      if (obj && typeof obj === 'object') {
+        for (const [k, v] of Object.entries(obj)) {
+          scanObj(v, module, id, label, fieldPrefix ? `${fieldPrefix}.${k}` : k);
+        }
+      }
+    };
+
+    scanObj(this.db.profile, 'profile', 'primary', 'Profile');
+    scanObj(this.db.settings, 'settings', 'site', 'Website Settings');
+    scanObj(this.db.branding, 'branding', 'global', 'Branding & Appearance');
+    scanObj(this.db.maintenance, 'maintenance', 'site', 'Maintenance Mode');
+    scanObj(this.db.programShowcases, 'programShowcases', 'showcases', 'Program Showcases');
+
+    const collections: Array<{ name: string; labelField: string; items: unknown[] }> = [
+      { name: 'experiences', labelField: 'title', items: this.db.experiences },
+      { name: 'projects', labelField: 'title', items: this.db.projects },
+      { name: 'certifications', labelField: 'title', items: this.db.certifications },
+      { name: 'communityActivities', labelField: 'title', items: this.db.communityActivities },
+      { name: 'blogPosts', labelField: 'title', items: this.db.blogPosts },
+      { name: 'services', labelField: 'title', items: this.db.services },
+      { name: 'speakingEvents', labelField: 'title', items: this.db.speakingEvents },
+      { name: 'clients', labelField: 'name', items: this.db.clients },
+      { name: 'testimonials', labelField: 'authorName', items: this.db.testimonials },
+      { name: 'codingProfiles', labelField: 'platform', items: this.db.codingProfiles },
+      { name: 'startups', labelField: 'name', items: this.db.startups },
+      { name: 'teamMembers', labelField: 'name', items: this.db.teamMembers },
+      { name: 'pageSettings', labelField: 'title', items: this.db.pageSettings },
+    ];
+
+    for (const col of collections) {
+      for (const raw of col.items) {
+        const rec = raw as Record<string, unknown>;
+        scanObj(rec, col.name, String(rec.id || ''), String(rec[col.labelField] || col.name));
+      }
+    }
+
+    return refs;
+  }
+
   public getReferencedLocalMediaFilenames(): Set<string> {
     const refs = new Set<string>();
     extractMediaFilenamesFromValue(this.db.profile, refs);
     extractMediaFilenamesFromValue(this.db.settings, refs);
+    extractMediaFilenamesFromValue(this.db.branding, refs);
     extractMediaFilenamesFromValue(this.db.experiences, refs);
     extractMediaFilenamesFromValue(this.db.projects, refs);
     extractMediaFilenamesFromValue(this.db.certifications, refs);
@@ -1462,6 +2154,8 @@ export class PortfolioStore {
     extractMediaFilenamesFromValue(this.db.startups, refs);
     extractMediaFilenamesFromValue(this.db.teamMembers, refs);
     extractMediaFilenamesFromValue(this.db.pageSettings, refs);
+    extractMediaFilenamesFromValue(this.db.programShowcases, refs);
+    extractMediaFilenamesFromValue(this.db.maintenance, refs);
     return refs;
   }
 
@@ -1571,5 +2265,528 @@ export class PortfolioStore {
         sync: { module: 'system', action: 'seed', recordId: 'starter-content', visibility: 'public_changed' },
       };
     });
+  }
+
+  // --- Maintenance Mode ---
+
+  public getMaintenanceConfig(): MaintenanceConfig {
+    return {
+      ...DEFAULT_MAINTENANCE_CONFIG,
+      ...this.db.maintenance,
+      allowedIps: Array.isArray(this.db.maintenance?.allowedIps) ? [...this.db.maintenance.allowedIps] : [],
+    };
+  }
+
+  public getMaintenanceHistory(limit = 50): MaintenanceHistoryEntry[] {
+    const items = Array.isArray(this.db.maintenanceHistory) ? this.db.maintenanceHistory : [];
+    return items.slice(0, Math.min(Math.max(limit, 1), 100));
+  }
+
+  public getEvaluatedMaintenanceState(nowMs: number = Date.now()): EvaluatedMaintenanceState {
+    const state = evaluateMaintenanceState(this.db.maintenance, nowMs);
+    const key = `${state.active}:${state.mode}`;
+    if (this.lastObservedMaintenanceKey !== null && this.lastObservedMaintenanceKey !== key) {
+      // Scheduled window crossed a boundary since the last observed request — record it cleanly
+      this.lastObservedMaintenanceKey = key;
+      try {
+        this.runTransaction((draft) => {
+          const ts = nowIso();
+          const action: MaintenanceHistoryEntry['action'] = state.active
+            ? 'scheduled_activated'
+            : 'scheduled_deactivated';
+          const summary = state.active
+            ? `Scheduled maintenance activated automatically (${state.reason || 'scheduled window'}).`
+            : 'Scheduled maintenance ended automatically; public website restored.';
+          draft.maintenanceHistory.unshift({
+            id: makeId('mh'),
+            action,
+            summary,
+            actor: 'Scheduler',
+            createdAt: ts,
+          });
+          if (draft.maintenanceHistory.length > 100) {
+            draft.maintenanceHistory = draft.maintenanceHistory.slice(0, 100);
+          }
+          this.pushAuditLog(draft, action.toUpperCase(), 'maintenance', 'site', summary);
+          this.pushNotification(draft, {
+            title: state.active ? 'Scheduled maintenance started' : 'Scheduled maintenance ended',
+            message: summary,
+            category: 'system',
+            severity: state.active ? 'warning' : 'info',
+            relatedModule: 'maintenance',
+            relatedId: 'site',
+          });
+          return {
+            result: null,
+            sync: { module: 'maintenance', action: 'status', recordId: 'site', visibility: 'public_changed' },
+          };
+        });
+      } catch {
+        // Non-fatal on read-only serverless edge
+      }
+    } else if (this.lastObservedMaintenanceKey === null) {
+      this.lastObservedMaintenanceKey = key;
+    }
+    return state;
+  }
+
+  public getPublicMaintenanceInfo(nowMs: number = Date.now()): PublicMaintenanceInfo {
+    this.getEvaluatedMaintenanceState(nowMs);
+    return toPublicMaintenanceInfo(this.db.maintenance, nowMs);
+  }
+
+  public saveMaintenanceConfig(
+    data: Omit<MaintenanceConfig, 'updatedBy' | 'updatedAt'>,
+    actorLabel: string = ADMIN_ACTOR_LABEL,
+  ): { config: MaintenanceConfig; state: EvaluatedMaintenanceState; history: MaintenanceHistoryEntry[] } {
+    return this.runTransaction((draft) => {
+      const prev = draft.maintenance ?? DEFAULT_MAINTENANCE_CONFIG;
+      const ts = nowIso();
+      const next: MaintenanceConfig = {
+        ...data,
+        allowedIps: Array.from(new Set((data.allowedIps || []).map((ip) => ip.trim()).filter(Boolean))),
+        updatedBy: ADMIN_ACTOR_UID,
+        updatedAt: ts,
+      };
+      draft.maintenance = next;
+
+      let action: MaintenanceHistoryEntry['action'] = 'updated';
+      let summary = 'Updated maintenance page settings and schedule.';
+      let severity: NotificationSeverity = 'info';
+
+      if (!prev.enabled && next.enabled) {
+        action = 'enabled';
+        summary = `Maintenance mode ENABLED immediately (${next.reason || 'manual toggle'}).`;
+        severity = 'warning';
+      } else if (prev.enabled && !next.enabled) {
+        action = 'disabled';
+        summary = 'Maintenance mode DISABLED; public website restored immediately.';
+        severity = 'info';
+      } else if (prev.scheduleEnabled !== next.scheduleEnabled || prev.scheduledStartAt !== next.scheduledStartAt || prev.scheduledEndAt !== next.scheduledEndAt) {
+        summary = next.scheduleEnabled
+          ? `Updated maintenance schedule (${next.scheduledStartAt || 'unset'} → ${next.scheduledEndAt || 'open-ended'}).`
+          : 'Disabled scheduled maintenance window.';
+      }
+
+      if (!Array.isArray(draft.maintenanceHistory)) draft.maintenanceHistory = [];
+      draft.maintenanceHistory.unshift({
+        id: makeId('mh'),
+        action,
+        summary,
+        actor: actorLabel,
+        createdAt: ts,
+      });
+      if (draft.maintenanceHistory.length > 100) {
+        draft.maintenanceHistory = draft.maintenanceHistory.slice(0, 100);
+      }
+
+      this.pushAuditLog(draft, `MAINTENANCE_${action.toUpperCase()}`, 'maintenance', 'site', summary);
+      this.pushNotification(draft, {
+        title:
+          action === 'enabled'
+            ? 'Maintenance mode enabled'
+            : action === 'disabled'
+              ? 'Maintenance mode disabled'
+              : 'Maintenance settings updated',
+        message: summary,
+        category: 'system',
+        severity,
+        relatedModule: 'maintenance',
+        relatedId: 'site',
+      });
+
+      const evaluated = evaluateMaintenanceState(next);
+      this.lastObservedMaintenanceKey = `${evaluated.active}:${evaluated.mode}`;
+
+      return {
+        result: {
+          config: next,
+          state: evaluated,
+          history: draft.maintenanceHistory.slice(0, 50),
+        },
+        sync: {
+          module: 'maintenance',
+          action: action === 'updated' ? 'update' : 'status',
+          recordId: 'site',
+          visibility: 'public_changed',
+        },
+      };
+    });
+  }
+
+  // --- Sync Catch-Up Log (Serverless-Compatible) ---
+
+  public getSyncEventsSince(sinceVersion: number, includeAdminOnly: boolean): SyncEventRecord[] {
+    const events = Array.isArray(this.db.syncEvents) ? this.db.syncEvents : [];
+    return events.filter(
+      (evt) => evt.version > sinceVersion && (includeAdminOnly || evt.visibility === 'public_changed'),
+    );
+  }
+
+  public getLastSyncEvent(includeAdminOnly = true): SyncEventRecord | null {
+    const events = Array.isArray(this.db.syncEvents) ? this.db.syncEvents : [];
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (includeAdminOnly || events[i].visibility === 'public_changed') {
+        return events[i];
+      }
+    }
+    return null;
+  }
+
+  // --- System Error Ring Buffer & Health Metrics ---
+
+  public recordSystemError(entry: Omit<SystemErrorEntry, 'id' | 'createdAt'>): void {
+    try {
+      this.runTransaction((draft) => {
+        if (!Array.isArray(draft.systemErrors)) draft.systemErrors = [];
+        draft.systemErrors.unshift({
+          id: makeId('err'),
+          source: entry.source,
+          path: String(entry.path || '').slice(0, 180),
+          statusCode: Number(entry.statusCode) || 500,
+          message: String(entry.message || 'Unknown error').slice(0, 400),
+          createdAt: nowIso(),
+        });
+        if (draft.systemErrors.length > 50) {
+          draft.systemErrors = draft.systemErrors.slice(0, 50);
+        }
+        return { result: null };
+      });
+    } catch {
+      // Never crash error middleware if disk write fails
+    }
+  }
+
+  public getSystemErrors(): SystemErrorEntry[] {
+    return Array.isArray(this.db.systemErrors) ? [...this.db.systemErrors] : [];
+  }
+
+  public clearSystemErrors(): void {
+    this.runTransaction((draft) => {
+      draft.systemErrors = [];
+      this.pushAuditLog(draft, 'CLEAR_ERRORS', 'system', 'health', 'Cleared resolved system error log');
+      return { result: null };
+    });
+  }
+
+  public getDatabaseHealth(): {
+    ok: boolean;
+    engine: string;
+    version: number;
+    lastUpdatedAt: string;
+    writable: boolean;
+    recordCount: number;
+    sizeBytes: number;
+    persistedEventCount: number;
+  } {
+    let writable = false;
+    let sizeBytes = 0;
+    try {
+      fs.accessSync(this.dataDir, fs.constants.R_OK | fs.constants.W_OK);
+      writable = true;
+    } catch {
+      writable = false;
+    }
+    try {
+      if (fs.existsSync(this.filePath)) {
+        sizeBytes = fs.statSync(this.filePath).size;
+      }
+    } catch {
+      sizeBytes = 0;
+    }
+
+    const recordCount =
+      this.db.experiences.length +
+      this.db.projects.length +
+      this.db.certifications.length +
+      this.db.skills.length +
+      this.db.communityActivities.length +
+      this.db.blogCategories.length +
+      this.db.blogPosts.length +
+      this.db.services.length +
+      this.db.speakingTopics.length +
+      this.db.speakingEvents.length +
+      this.db.pricingPackages.length +
+      this.db.clients.length +
+      this.db.testimonials.length +
+      this.db.codingProfiles.length +
+      this.db.startups.length +
+      this.db.teamMembers.length +
+      this.db.pageSettings.length +
+      this.db.navigationSettings.length +
+      this.db.contactMessages.length +
+      this.db.mediaFiles.length;
+
+    return {
+      ok: writable && Boolean(this.db.meta),
+      engine: 'Atomic JSON Store (portfolio-db.json)',
+      version: this.db.meta?.version || 0,
+      lastUpdatedAt: this.db.meta?.updatedAt || '',
+      writable,
+      recordCount,
+      sizeBytes,
+      persistedEventCount: Array.isArray(this.db.syncEvents) ? this.db.syncEvents.length : 0,
+    };
+  }
+
+  // --- SEO Program Showcases, Redirects & Technical Audit ---
+
+  public getProgramShowcases(): Record<ProgramShowcaseKey, ProgramShowcaseConfig> {
+    return {
+      googleProductExpert: {
+        ...DEFAULT_PROGRAM_SHOWCASES.googleProductExpert,
+        ...(this.db.programShowcases?.googleProductExpert || {}),
+      },
+      microsoftStudentAmbassador: {
+        ...DEFAULT_PROGRAM_SHOWCASES.microsoftStudentAmbassador,
+        ...(this.db.programShowcases?.microsoftStudentAmbassador || {}),
+      },
+    };
+  }
+
+  public saveProgramShowcase(
+    key: ProgramShowcaseKey,
+    data: ProgramShowcaseConfig,
+  ): ProgramShowcaseConfig {
+    return this.runTransaction((draft) => {
+      const ts = nowIso();
+      if (!draft.programShowcases) {
+        draft.programShowcases = {
+          googleProductExpert: { ...DEFAULT_PROGRAM_SHOWCASES.googleProductExpert },
+          microsoftStudentAmbassador: { ...DEFAULT_PROGRAM_SHOWCASES.microsoftStudentAmbassador },
+        };
+      }
+      const saved: ProgramShowcaseConfig = {
+        ...data,
+        key,
+        slug: key === 'googleProductExpert' ? '/google-product-expert' : '/microsoft-student-ambassador',
+        updatedAt: ts,
+      };
+      draft.programShowcases[key] = saved;
+      this.pushAuditLog(draft, 'UPDATE', 'programShowcases', key, `Updated ${saved.designation} showcase page`);
+      this.pushNotification(draft, {
+        title: `${saved.designation} page updated`,
+        message: 'Program showcase and structured data synced live.',
+        category: 'content',
+        relatedModule: 'seo',
+        relatedId: key,
+      });
+      return {
+        result: saved,
+        sync: { module: 'programShowcases', action: 'update', recordId: key, visibility: 'public_changed' },
+      };
+    });
+  }
+
+  public getActiveRedirect(pathname: string): RedirectRule | null {
+    const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '') : '/';
+    const rules = Array.isArray(this.db.redirectRules) ? this.db.redirectRules : [];
+    return (
+      rules.find((r) => r.enabled !== false && r.fromPath.replace(/\/+$/, '') === normalized) ?? null
+    );
+  }
+
+  public getSeoAuditReport(baseUrl: string): SeoAuditReport {
+    const cleanBase = baseUrl.replace(/\/+$/, '');
+    const settings = this.db.settings;
+    const profile = this.db.profile;
+    const issues: SeoAuditIssue[] = [];
+
+    const enabledPages = this.db.pageSettings.filter((p) => p.enabled !== false && p.slug !== '/certifications');
+    const indexablePages = enabledPages.filter((p) => p.robotsIndex !== false && settings.defaultRobotsIndex !== false);
+    const publishedProjects = this.db.projects.filter((p) => p.status === 'published');
+    const publishedPosts = this.db.blogPosts.filter((p) => p.status === 'published');
+
+    const titleMap = new Map<string, string[]>();
+    const descMap = new Map<string, string[]>();
+    let missingTitles = 0;
+    let missingDescriptions = 0;
+    let missingCanonicals = 0;
+    let missingSocialImages = 0;
+
+    const recordTitleDesc = (route: string, title: string, desc: string, ogImg: string) => {
+      if (!title.trim()) {
+        missingTitles++;
+        issues.push({ severity: 'error', category: 'Metadata', path: route, message: 'Missing SEO title.' });
+      } else {
+        const key = title.trim().toLowerCase();
+        titleMap.set(key, [...(titleMap.get(key) || []), route]);
+        if (title.trim().length > 68) {
+          issues.push({
+            severity: 'warning',
+            category: 'Metadata',
+            path: route,
+            message: `Title is ${title.trim().length} characters (recommended <= 65 for clean search snippets).`,
+          });
+        }
+      }
+      if (!desc.trim()) {
+        missingDescriptions++;
+        issues.push({ severity: 'error', category: 'Metadata', path: route, message: 'Missing meta description.' });
+      } else {
+        const key = desc.trim().toLowerCase();
+        descMap.set(key, [...(descMap.get(key) || []), route]);
+        if (desc.trim().length < 70 || desc.trim().length > 170) {
+          issues.push({
+            severity: 'info',
+            category: 'Metadata',
+            path: route,
+            message: `Description length is ${desc.trim().length} chars (ideal ~120–160 chars).`,
+          });
+        }
+      }
+      if (!ogImg.trim()) {
+        missingSocialImages++;
+        issues.push({
+          severity: 'warning',
+          category: 'Social',
+          path: route,
+          message: 'No page-specific or default OpenGraph social image configured.',
+        });
+      }
+    };
+
+    for (const p of enabledPages) {
+      const seoMeta = this.getSeoMetaForPath(p.slug, cleanBase);
+      recordTitleDesc(p.slug, p.seoTitle || seoMeta.title, p.seoDescription || p.description || settings.metaDescription, p.ogImageUrl || settings.ogImageUrl);
+      if (!seoMeta.canonicalUrl) missingCanonicals++;
+    }
+    for (const proj of publishedProjects) {
+      const route = `/projects/${proj.slug}`;
+      recordTitleDesc(route, `${proj.title} — ${profile.fullName}`, proj.summary, proj.coverImageUrl || settings.ogImageUrl);
+    }
+    for (const post of publishedPosts) {
+      const route = `/blog/${post.slug}`;
+      recordTitleDesc(route, post.seoTitle || `${post.title} — ${profile.fullName}`, post.seoDescription || post.excerpt, post.coverImageUrl || settings.ogImageUrl);
+    }
+
+    let duplicateTitles = 0;
+    for (const [, routes] of titleMap) {
+      if (routes.length > 1) {
+        duplicateTitles += routes.length - 1;
+        issues.push({
+          severity: 'warning',
+          category: 'Duplicates',
+          path: routes.join(', '),
+          message: `Duplicate SEO title shared across ${routes.length} routes.`,
+        });
+      }
+    }
+
+    let duplicateDescriptions = 0;
+    for (const [, routes] of descMap) {
+      if (routes.length > 1) {
+        duplicateDescriptions += routes.length - 1;
+        issues.push({
+          severity: 'warning',
+          category: 'Duplicates',
+          path: routes.join(', '),
+          message: `Duplicate meta description shared across ${routes.length} routes.`,
+        });
+      }
+    }
+
+    if (!settings.canonicalUrl) {
+      issues.push({
+        severity: 'warning',
+        category: 'Technical',
+        path: 'Global Settings',
+        message: 'Set your production Canonical Base URL (e.g., https://aryalsahil.com) once deployed on a custom domain.',
+      });
+    }
+    if (!settings.googleSiteVerification && !settings.googleSiteVerificationFile) {
+      issues.push({
+        severity: 'info',
+        category: 'Search Console',
+        path: 'Global Settings',
+        message: 'No Google Search Console verification token configured yet.',
+      });
+    }
+    const sameAsUrls = collectSameAsUrls(profile, this.db.identityLinks, this.db.programShowcases);
+    if (sameAsUrls.length === 0) {
+      issues.push({
+        severity: 'warning',
+        category: 'Identity & sameAs',
+        path: '/admin/seo',
+        message: 'Add verified external identity URLs (GitHub, LinkedIn, Google Product Expert, Microsoft Student Ambassador) to strengthen Person sameAs links.',
+      });
+    }
+    const showcases = this.getProgramShowcases();
+    if (!showcases.googleProductExpert.profileUrl) {
+      issues.push({
+        severity: 'info',
+        category: 'Program Pages',
+        path: '/google-product-expert',
+        message: 'Add your official Google Product Expert profile URL when available.',
+      });
+    }
+    if (!showcases.microsoftStudentAmbassador.profileUrl) {
+      issues.push({
+        severity: 'info',
+        category: 'Program Pages',
+        path: '/microsoft-student-ambassador',
+        message: 'Add your official Microsoft Student Ambassador profile URL when available.',
+      });
+    }
+
+    // Validate structured data serialization
+    let structuredDataValid = true;
+    try {
+      const sampleGraph = this.getSeoMetaForPath('/', cleanBase).jsonLd;
+      const serialized = JSON.stringify(sampleGraph);
+      const reparsed = JSON.parse(serialized) as { '@graph'?: unknown[] };
+      structuredDataValid = Array.isArray(reparsed['@graph']) && reparsed['@graph'].length >= 2;
+    } catch {
+      structuredDataValid = false;
+      issues.push({
+        severity: 'error',
+        category: 'Structured Data',
+        path: '/',
+        message: 'JSON-LD structured data failed validation.',
+      });
+    }
+
+    // Check sitemap URLs
+    const baseRoutes = this.getEnabledPageRoutes();
+    const projectRoutes = settings.defaultRobotsIndex === false ? [] : publishedProjects.map((p) => `/projects/${p.slug}`);
+    const blogRoutes = settings.defaultRobotsIndex === false || settings.showBlog === false ? [] : publishedPosts.map((p) => `/blog/${p.slug}`);
+    const sitemapUrls = Array.from(new Set([...baseRoutes, ...projectRoutes, ...blogRoutes])).map(
+      (route) => `${cleanBase}${route}`,
+    );
+
+    if (this.db.maintenance?.enabled) {
+      issues.push({
+        severity: 'warning',
+        category: 'Indexing',
+        path: 'Site-wide',
+        message: 'Maintenance mode is currently active (public routes return HTTP 503 with noindex).',
+      });
+    }
+
+    return {
+      checkedAt: nowIso(),
+      canonicalBaseUrl: cleanBase,
+      summary: {
+        totalPublicPages: enabledPages.length,
+        indexablePages: indexablePages.length,
+        publishedProjects: publishedProjects.length,
+        publishedPosts: publishedPosts.length,
+        missingTitles,
+        missingDescriptions,
+        missingCanonicals,
+        missingSocialImages,
+        duplicateTitles,
+        duplicateDescriptions,
+        verifiedSameAsCount: sameAsUrls.length,
+        activeRedirects: (this.db.redirectRules || []).filter((r) => r.enabled !== false).length,
+        sitemapUrlCount: sitemapUrls.length,
+        structuredDataValid,
+        robotsConfigured: true,
+        searchConsoleMetaConfigured: Boolean(settings.googleSiteVerification),
+        searchConsoleFileConfigured: Boolean(settings.googleSiteVerificationFile),
+      },
+      sitemapUrls,
+      issues,
+    };
   }
 }

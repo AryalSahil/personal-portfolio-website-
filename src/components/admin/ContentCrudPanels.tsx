@@ -1,12 +1,11 @@
-import { useEffect, useState, useMemo, useCallback, type FormEvent, type ChangeEvent } from 'react';
-import { Plus, Search, Pencil, Trash2, Star, Eye, EyeOff, Archive, Upload, ExternalLink, Copy, Check, ArrowUp, ArrowDown } from 'lucide-react';
+import { useEffect, useState, useMemo, useCallback, type FormEvent } from 'react';
+import { Plus, Search, Pencil, Trash2, Star, Eye, EyeOff, Archive, ExternalLink, Copy, Check, ArrowUp, ArrowDown } from 'lucide-react';
 import {
   fetchAdminCollection,
   createContentDoc,
   updateContentDoc,
   updateContentStatus,
   deleteContentDoc,
-  uploadMediaFile,
   createPreviewLink,
   reorderContentDocs,
 } from '../../lib/dataService.ts';
@@ -33,6 +32,7 @@ import {
 import type { ContentStatus, MediaCategory } from '../../shared/types.ts';
 import { MarkdownText } from '../public/MarkdownText.tsx';
 import { AdminModal, Field, inputClass, PaginationBar, StatusText } from './AdminFormPrimitives.tsx';
+import { SmartMediaField } from './SmartMediaField.tsx';
 
 export type CrudModuleKey =
   | 'experiences'
@@ -670,7 +670,6 @@ export function ContentCrudPanel({
   const [mdMode, setMdMode] = useState<'write' | 'split' | 'preview'>('split');
   const [saving, setSaving] = useState(false);
   const [reordering, setReordering] = useState(false);
-  const [uploadingField, setUploadingField] = useState<string | null>(null);
   const [previewInfo, setPreviewInfo] = useState<{ title: string; url: string; expiresAt: string; copied?: boolean } | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<{ id: string; label: string } | null>(null);
@@ -928,39 +927,17 @@ export function ContentCrudPanel({
     }
   };
 
-  const handleInlineUpload = async (fieldName: string, e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !editing) return;
-    setModalError(null);
-    setUploadingField(fieldName);
-    const catMap: Record<string, MediaCategory> = {
-      projects: 'project',
-      certifications: 'certificate',
-      blogPosts: 'blog',
-      communityActivities: 'general',
-      services: 'service',
-      speakingEvents: 'speaker',
-      clients: 'client',
-      testimonials: 'client',
-      startups: 'startup',
-      teamMembers: 'team',
-    };
-    try {
-      const saved = await uploadMediaFile(
-        file,
-        catMap[cfg.collection] || 'general',
-        String(editing.values[cfg.primaryField] || file.name),
-        actor,
-      );
-      setEditing((prev) =>
-        prev ? { ...prev, values: { ...prev.values, [fieldName]: saved.url } } : prev,
-      );
-    } catch (err) {
-      setModalError(err instanceof Error ? err.message : 'Image upload failed.');
-    } finally {
-      setUploadingField(null);
-    }
+  const mediaCategoryMap: Record<string, MediaCategory> = {
+    projects: 'project',
+    certifications: 'certificate',
+    blogPosts: 'blog',
+    communityActivities: 'general',
+    services: 'service',
+    speakingEvents: 'speaker',
+    clients: 'client',
+    testimonials: 'client',
+    startups: 'startup',
+    teamMembers: 'team',
   };
 
   const handleGeneratePreview = async (row: Record<string, unknown> & { id: string }) => {
@@ -1399,38 +1376,50 @@ export function ContentCrudPanel({
                 field.name === 'imageUrl' ||
                 field.name === 'logoUrl' ||
                 field.name === 'avatarUrl';
+              if (supportsUpload) {
+                return (
+                  <SmartMediaField
+                    key={field.name}
+                    label={field.label}
+                    value={String(val ?? '')}
+                    onChange={(nextUrl) =>
+                      setEditing({
+                        ...editing,
+                        values: { ...editing.values, [field.name]: nextUrl },
+                      })
+                    }
+                    category={field.name === 'logoUrl' ? 'logo' : mediaCategoryMap[cfg.collection] || 'general'}
+                    accept={field.name === 'mediaUrl' ? 'all' : 'image'}
+                    hint={field.hint}
+                    disabled={!canWrite}
+                    aspectClass={
+                      field.name === 'avatarUrl'
+                        ? 'aspect-square max-w-[160px]'
+                        : field.name === 'logoUrl'
+                          ? 'aspect-[3/1] max-w-[240px]'
+                          : 'aspect-[16/9]'
+                    }
+                    altTextDefault={String(editing.values[cfg.primaryField] || '')}
+                  />
+                );
+              }
               return (
                 <Field key={field.name} label={field.label} hint={field.hint}>
-                  <div className={supportsUpload && canWrite ? 'flex items-center gap-2' : ''}>
-                    <input
-                      type={field.type === 'number' ? 'number' : 'text'}
-                      className={inputClass}
-                      value={String(val ?? '')}
-                      disabled={!canWrite}
-                      onChange={(e) =>
-                        setEditing({
-                          ...editing,
-                          values: {
-                            ...editing.values,
-                            [field.name]: field.type === 'number' ? Number(e.target.value) : e.target.value,
-                          },
-                        })
-                      }
-                    />
-                    {supportsUpload && canWrite && (
-                      <label className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer">
-                        <Upload className="w-3.5 h-3.5" />
-                        <span>{uploadingField === field.name ? 'Uploading...' : 'Upload'}</span>
-                        <input
-                          type="file"
-                          accept={field.name === 'mediaUrl' ? '.jpg,.jpeg,.png,.webp,.gif,.pdf' : '.jpg,.jpeg,.png,.webp,.gif'}
-                          className="hidden"
-                          disabled={uploadingField === field.name}
-                          onChange={(e) => void handleInlineUpload(field.name, e)}
-                        />
-                      </label>
-                    )}
-                  </div>
+                  <input
+                    type={field.type === 'number' ? 'number' : 'text'}
+                    className={inputClass}
+                    value={String(val ?? '')}
+                    disabled={!canWrite}
+                    onChange={(e) =>
+                      setEditing({
+                        ...editing,
+                        values: {
+                          ...editing.values,
+                          [field.name]: field.type === 'number' ? Number(e.target.value) : e.target.value,
+                        },
+                      })
+                    }
+                  />
                 </Field>
               );
             })}

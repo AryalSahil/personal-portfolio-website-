@@ -13,6 +13,10 @@ export type MediaCategory =
   | 'client'
   | 'startup'
   | 'team'
+  | 'logo'
+  | 'icon'
+  | 'banner'
+  | 'document'
   | 'general';
 export type MediaStorageType = 'local_server' | 'external_url';
 export type MessageStatus = 'new' | 'read' | 'replied' | 'archived';
@@ -61,6 +65,10 @@ export interface Profile {
   careerObjectives: string;
   technicalInterests: string[];
   currentRoles: string[];
+  alternateNames?: string[];
+  jobTitle?: string;
+  knowsAbout?: string[];
+  verifiedAffiliations?: string[];
   socialLinks: SocialLinks;
   updatedBy?: string;
   updatedAt?: TimestampValue;
@@ -379,12 +387,111 @@ export interface PageSetting {
   seoTitle: string;
   seoDescription: string;
   ogImageUrl: string;
+  canonicalUrl?: string;
+  robotsIndex?: boolean;
+  robotsFollow?: boolean;
+  editorialKeywords?: string[];
+  schemaType?: PageSchemaType;
   featuredSections: string[];
   enabled: boolean;
   isSystemProtected: boolean;
   sortOrder: number;
   updatedBy?: string;
   updatedAt?: TimestampValue;
+}
+
+export type PageSchemaType =
+  | 'WebPage'
+  | 'ProfilePage'
+  | 'AboutPage'
+  | 'CollectionPage'
+  | 'ContactPage';
+
+export interface IdentityProfileLink {
+  id?: string;
+  platform: string;
+  label: string;
+  url: string;
+  description: string;
+  isVerified: boolean;
+  isPrimary: boolean;
+  includeInSameAs: boolean;
+  sortOrder: number;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
+}
+
+export type ProgramShowcaseKey = 'googleProductExpert' | 'microsoftStudentAmbassador';
+
+export interface ProgramContributionItem {
+  title: string;
+  description: string;
+  url?: string;
+  dateLabel?: string;
+}
+
+export interface ProgramShowcaseConfig {
+  key: ProgramShowcaseKey;
+  slug: string;
+  programName: string;
+  designation: string;
+  headline: string;
+  summary: string;
+  nonEmploymentNote: string;
+  expertiseAreas: string[];
+  highlights: string[];
+  contributions: ProgramContributionItem[];
+  badgeImageUrl: string;
+  profileUrl: string;
+  profileLinkLabel: string;
+  verifiedLabel: string;
+  seoTitle: string;
+  seoDescription: string;
+  updatedAt?: string;
+}
+
+export interface RedirectRule {
+  id?: string;
+  fromPath: string;
+  toPath: string;
+  statusCode: 301 | 302 | 410;
+  reason: string;
+  enabled: boolean;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
+}
+
+export interface SeoAuditIssue {
+  severity: 'error' | 'warning' | 'info';
+  category: string;
+  path: string;
+  message: string;
+}
+
+export interface SeoAuditReport {
+  checkedAt: string;
+  canonicalBaseUrl: string;
+  summary: {
+    totalPublicPages: number;
+    indexablePages: number;
+    publishedProjects: number;
+    publishedPosts: number;
+    missingTitles: number;
+    missingDescriptions: number;
+    missingCanonicals: number;
+    missingSocialImages: number;
+    duplicateTitles: number;
+    duplicateDescriptions: number;
+    verifiedSameAsCount: number;
+    activeRedirects: number;
+    sitemapUrlCount: number;
+    structuredDataValid: boolean;
+    robotsConfigured: boolean;
+    searchConsoleMetaConfigured: boolean;
+    searchConsoleFileConfigured: boolean;
+  };
+  sitemapUrls: string[];
+  issues: SeoAuditIssue[];
 }
 
 export interface NavigationSetting {
@@ -419,9 +526,102 @@ export interface MediaFile {
   url: string;
   category: MediaCategory;
   altText: string;
+  title?: string;
+  description?: string;
+  width?: number;
+  height?: number;
+  aspectRatio?: string;
+  objectPosition?: string;
   storageType: MediaStorageType;
   uploadedBy?: string;
   createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
+}
+
+export interface MediaUsageReference {
+  module: string;
+  id: string;
+  label: string;
+  field: string;
+}
+
+export type SocialPlatformKey =
+  | 'linkedin'
+  | 'github'
+  | 'instagram'
+  | 'x'
+  | 'facebook'
+  | 'youtube'
+  | 'discord'
+  | 'telegram'
+  | 'whatsapp'
+  | 'medium'
+  | 'devto'
+  | 'hashnode'
+  | 'stackoverflow'
+  | 'leetcode'
+  | 'codeforces'
+  | 'hackerrank'
+  | 'kaggle'
+  | 'google_developer'
+  | 'microsoft_learn'
+  | 'website'
+  | 'email'
+  | 'custom';
+
+export interface SocialLinkItem {
+  id?: string;
+  platform: SocialPlatformKey;
+  customPlatformName?: string;
+  label: string;
+  url: string;
+  icon: SocialPlatformKey | 'globe' | 'mail' | 'link' | 'code' | 'award' | 'message';
+  ariaLabel?: string;
+  openInNewTab: boolean;
+  enabled: boolean;
+  sortOrder: number;
+  showInHeader: boolean;
+  showInHero: boolean;
+  showInAbout: boolean;
+  showInContact: boolean;
+  showInFooter: boolean;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
+}
+
+export interface BrandingSettings {
+  brandName: string;
+  siteTitle: string;
+  brandDescription: string;
+  logoUrl: string;
+  altLogoUrl: string;
+  lightLogoUrl: string;
+  darkLogoUrl: string;
+  mobileLogoUrl: string;
+  faviconUrl: string;
+  appIconUrl: string;
+  logoWidth: number;
+  logoHeight: number;
+  heroImageUrl: string;
+  heroImagePosition: string;
+  bannerImageUrl: string;
+  backgroundImageUrl: string;
+  aboutImageUrl: string;
+  aboutImagePosition: string;
+  signatureImageUrl: string;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export interface UploadSettings {
+  maxImageSizeMb: number;
+  maxDocumentSizeMb: number;
+  allowSvg: boolean;
+  allowDocuments: boolean;
+  allowedImageTypes: string[];
+  allowedDocumentTypes: string[];
+  updatedBy?: string;
+  updatedAt?: string;
 }
 
 export interface NotificationItem {
@@ -453,8 +653,13 @@ export interface WebsiteSettings {
   siteSubtitle: string;
   metaDescription: string;
   ogImageUrl: string;
+  siteLogoUrl?: string;
   canonicalUrl: string;
   contactEmail: string;
+  googleSiteVerification?: string;
+  googleSiteVerificationFile?: string;
+  defaultRobotsIndex?: boolean;
+  defaultRobotsFollow?: boolean;
   speakerIntro?: string;
   speakerPhotoUrl?: string;
   showBlog: boolean;
@@ -464,3 +669,139 @@ export interface WebsiteSettings {
   updatedBy?: string;
   updatedAt?: TimestampValue;
 }
+
+export type MaintenanceIllustrationStyle = 'gear' | 'clock' | 'rocket' | 'minimal' | 'custom';
+
+export interface MaintenanceConfig {
+  enabled: boolean;
+  pageTitle: string;
+  heading: string;
+  message: string;
+  description: string;
+  announcement: string;
+  reason: string;
+  logoUrl: string;
+  backgroundImageUrl: string;
+  illustrationStyle: MaintenanceIllustrationStyle;
+  illustrationUrl: string;
+  contactEmail: string;
+  contactNote: string;
+  scheduleEnabled: boolean;
+  scheduledStartAt: string;
+  scheduledEndAt: string;
+  autoActivate: boolean;
+  autoDeactivate: boolean;
+  showCountdown: boolean;
+  allowAdminAccess: boolean;
+  allowedIps: string[];
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export interface EvaluatedMaintenanceState {
+  active: boolean;
+  mode: 'off' | 'manual' | 'scheduled';
+  reason: string;
+  startsAt: string | null;
+  endsAt: string | null;
+  retryAfterSeconds: number | null;
+}
+
+export interface PublicMaintenanceInfo {
+  active: boolean;
+  mode: 'off' | 'manual' | 'scheduled';
+  pageTitle: string;
+  heading: string;
+  message: string;
+  description: string;
+  announcement: string;
+  reason: string;
+  logoUrl: string;
+  backgroundImageUrl: string;
+  illustrationStyle: MaintenanceIllustrationStyle;
+  illustrationUrl: string;
+  contactEmail: string;
+  contactNote: string;
+  scheduledStartAt: string;
+  scheduledEndAt: string;
+  showCountdown: boolean;
+  retryAfterSeconds: number | null;
+  updatedAt?: string;
+}
+
+export interface MaintenanceHistoryEntry {
+  id: string;
+  action: 'enabled' | 'disabled' | 'scheduled_activated' | 'scheduled_deactivated' | 'updated';
+  summary: string;
+  actor: string;
+  createdAt: string;
+}
+
+export interface SyncEventRecord {
+  version: number;
+  module: string;
+  action: 'create' | 'update' | 'delete' | 'status' | 'seed' | 'media_cleanup';
+  recordId: string;
+  visibility: 'public_changed' | 'admin_only';
+  updatedAt: string;
+}
+
+export interface SystemErrorEntry {
+  id: string;
+  source: 'api' | 'sync' | 'storage' | 'maintenance' | 'server';
+  path: string;
+  statusCode: number;
+  message: string;
+  createdAt: string;
+}
+
+export interface SystemHealthSnapshot {
+  checkedAt: string;
+  runtimeMode: 'persistent' | 'serverless';
+  storageWarning: string | null;
+  api: { ok: boolean; uptimeSeconds: number; nodeVersion: string };
+  database: {
+    ok: boolean;
+    engine: string;
+    version: number;
+    lastUpdatedAt: string;
+    writable: boolean;
+    recordCount: number;
+    sizeBytes: number;
+  };
+  storage: {
+    ok: boolean;
+    writable: boolean;
+    trackedFiles: number;
+    diskFiles: number;
+    totalBytes: number;
+    warning: string | null;
+  };
+  realtime: {
+    ok: boolean;
+    transport: string;
+    connectedSseClients: number;
+    latestVersion: number;
+    persistedEventCount: number;
+    lastSyncEvent: SyncEventRecord | null;
+  };
+  publicApi: {
+    ok: boolean;
+    etag: string;
+    version: number;
+    payloadBytes: number;
+  };
+  maintenance: {
+    active: boolean;
+    mode: 'off' | 'manual' | 'scheduled';
+    manualEnabled: boolean;
+    scheduleEnabled: boolean;
+    scheduledStartAt: string;
+    scheduledEndAt: string;
+    allowAdminAccess: boolean;
+    allowedIpCount: number;
+    updatedAt?: string;
+  };
+  recentErrors: SystemErrorEntry[];
+}
+

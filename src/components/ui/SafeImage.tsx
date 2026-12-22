@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
 import { sanitizeHref } from '../../shared/validation.ts';
 
@@ -9,6 +9,7 @@ interface SafeImageProps {
   containerClassName?: string;
   fallbackLabel?: string;
   loading?: 'lazy' | 'eager';
+  style?: CSSProperties;
 }
 
 export function SafeImage({
@@ -18,9 +19,14 @@ export function SafeImage({
   containerClassName = 'relative overflow-hidden bg-slate-100 dark:bg-slate-900',
   fallbackLabel,
   loading = 'lazy',
+  style,
 }: SafeImageProps) {
   const [errored, setErrored] = useState(false);
   const safeSrc = sanitizeHref(src);
+
+  useEffect(() => {
+    setErrored(false);
+  }, [safeSrc]);
 
   if (!safeSrc || errored) {
     return (
@@ -44,6 +50,7 @@ export function SafeImage({
         referrerPolicy="no-referrer"
         onError={() => setErrored(true)}
         className={className}
+        style={style}
       />
     </div>
   );

@@ -149,19 +149,84 @@ export function clearSessionCookie(res: Response): void {
 export function isSameOriginRequest(req: Request, allowedOrigins: Set<string>): boolean {
   const origin = req.headers.origin;
   if (!origin) return true; // Same-origin/non-CORS request without Origin header
-  let originHost = '';
+  let originUrl: URL;
   try {
-    originHost = new URL(origin).host;
+    originUrl = new URL(origin);
   } catch {
     return false;
   }
+  const originHost = originUrl.host;
   const forwardedHost = req.headers['x-forwarded-host'] || req.headers.host || '';
   const hostStr = (Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost).split(',')[0].trim();
 
   if (originHost && hostStr && originHost === hostStr) return true;
-  if (allowedOrigins.has(origin)) return true;
-  if (origin.endsWith('.run.app') || origin.endsWith('.aistudio.google.com') || origin.endsWith('.googleusercontent.com')) {
+  if (allowedOrigins.has(originUrl.origin)) return true;
+  if (
+    originHost.endsWith('.run.app') ||
+    originHost.endsWith('.aistudio.google.com') ||
+    originHost.endsWith('.googleusercontent.com')
+  ) {
     return true;
+  }
+  // Allow Vercel preview & production deployments tied to configured project env vars
+  if (process.env.VERCEL_URL && originHost === process.env.VERCEL_URL.trim()) {
+    return true;
+  }
+  if (
+    process.env.VERCEL_PROJECT_PRODUCTION_URL &&
+    originHost === process.env.VERCEL_PROJECT_PRODUCTION_URL.trim()
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function normalizeClientIp(rawIp: string | undefined): string {
+  if (!rawIp) return '';
+  let ip = rawIp.split(',')[0].trim();
+  if (ip.startsWith('::ffff:')) {
+    ip = ip.slice(7);
+  }
+  return ip;
+}
+
+function ipv4ToInt(ip: string): number | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let num = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const octet = Number(part);
+    if (octet < 0 || octet > 255) return null;
+    num = (num << 8) | octet;
+  }
+  return num >>> 0;
+}
+
+export function isClientIpAllowed(req: Request, allowedIps: string[] | undefined): boolean {
+  if (!Array.isArray(allowedIps) || allowedIps.length === 0) return false;
+  const clientIp = normalizeClientIp(req.ip || req.socket.remoteAddress || '');
+  if (!clientIp) return false;
+  const clientIpv4 = ipv4ToInt(clientIp);
+
+  for (const rawEntry of allowedIps) {
+    const entry = normalizeClientIp(rawEntry);
+    if (!entry) continue;
+    if (entry.includes('/')) {
+      const [network, prefixStr] = entry.split('/');
+      const prefix = Number(prefixStr);
+      const networkInt = ipv4ToInt(network);
+      if (clientIpv4 !== null && networkInt !== null && Number.isInteger(prefix) && prefix >= 0 && prefix <= 32) {
+        const mask = prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0;
+        if ((clientIpv4 & mask) === (networkInt & mask)) {
+          return true;
+        }
+      }
+      continue;
+    }
+    if (clientIp.toLowerCase() === entry.toLowerCase()) {
+      return true;
+    }
   }
   return false;
 }

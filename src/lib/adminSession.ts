@@ -1,3 +1,5 @@
+import { apiUrl } from './apiConfig.ts';
+
 let inMemoryCsrfToken = '';
 let onSessionExpiredCallback: (() => void) | null = null;
 
@@ -26,7 +28,7 @@ export async function adminFetch(input: string, init: RequestInit = {}): Promise
     headers.set('Content-Type', 'application/json');
   }
 
-  const response = await fetch(input, {
+  const response = await fetch(apiUrl(input), {
     ...init,
     headers,
     credentials: 'include',

@@ -1,4 +1,5 @@
 import { adminFetch } from './adminSession.ts';
+import { apiUrl } from './apiConfig.ts';
 import { broadcastTabSync } from './liveSync.ts';
 import type {
   Profile,
@@ -28,7 +29,40 @@ import type {
   MediaCategory,
   ContentStatus,
   TimestampValue,
+  MaintenanceConfig,
+  MaintenanceHistoryEntry,
+  EvaluatedMaintenanceState,
+  PublicMaintenanceInfo,
+  SystemHealthSnapshot,
+  IdentityProfileLink,
+  ProgramShowcaseKey,
+  ProgramShowcaseConfig,
+  SeoAuditReport,
+  BrandingSettings,
+  UploadSettings,
+  SocialLinkItem,
+  MediaUsageReference,
 } from '../shared/types.ts';
+import { getInMemoryCsrfToken } from './adminSession.ts';
+
+export class MaintenanceModeError extends Error {
+  public readonly maintenance: PublicMaintenanceInfo;
+  constructor(maintenance: PublicMaintenanceInfo) {
+    super(maintenance.message || 'This website is currently undergoing maintenance.');
+    this.name = 'MaintenanceModeError';
+    this.maintenance = maintenance;
+  }
+}
+
+async function fetchWithTimeout(input: string, init: RequestInit = {}, timeoutMs = 10_000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
 
 export function formatTimestamp(value: TimestampValue | undefined): string {
   if (!value) return '—';
@@ -80,6 +114,7 @@ export interface PublicPortfolioData {
   updatedAt?: string;
   profile: Profile;
   settings: WebsiteSettings;
+  branding?: BrandingSettings;
   experiences: Experience[];
   projects: Project[];
   certifications: Certification[];
@@ -98,15 +133,81 @@ export interface PublicPortfolioData {
   teamMembers: TeamMember[];
   pageSettings: PageSetting[];
   navigationSettings: NavigationSetting[];
+  identityLinks?: IdentityProfileLink[];
+  socialLinks?: SocialLinkItem[];
+  programShowcases?: Record<ProgramShowcaseKey, ProgramShowcaseConfig>;
+  maintenance?: PublicMaintenanceInfo;
 }
 
 export async function fetchPublicPortfolio(versionHint?: number): Promise<PublicPortfolioData> {
-  const url = versionHint ? `/api/portfolio?v=${encodeURIComponent(versionHint)}` : '/api/portfolio';
-  const response = await fetch(url, { cache: 'no-cache' });
-  if (!response.ok) {
-    throw new Error('Unable to load portfolio content from server.');
+  const path = versionHint ? `/api/portfolio?v=${encodeURIComponent(versionHint)}` : '/api/portfolio';
+  const url = apiUrl(path);
+  const maxAttempts = 3;
+  let lastError: Error = new Error('Unable to load portfolio content from server.');
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const response = await fetchWithTimeout(url, { cache: 'no-cache', credentials: 'include' }, 10_000);
+      const contentType = response.headers.get('content-type') || '';
+
+      if (response.status === 503 && contentType.includes('application/json')) {
+        const body = (await response.json().catch(() => ({}))) as {
+          code?: string;
+          maintenance?: PublicMaintenanceInfo;
+        };
+        if (body.code === 'MAINTENANCE_MODE' && body.maintenance) {
+          throw new MaintenanceModeError(body.maintenance);
+        }
+      }
+
+      if (!response.ok) {
+        lastError = new Error(
+          response.status === 404
+            ? 'Portfolio API endpoint was not found. Please verify deployment routing.'
+            : `Unable to load portfolio content (HTTP ${response.status}).`,
+        );
+        if (response.status >= 500 && attempt < maxAttempts) {
+          await new Promise((r) => window.setTimeout(r, 450 * attempt));
+          continue;
+        }
+        throw lastError;
+      }
+
+      if (!contentType.includes('application/json')) {
+        throw new Error(
+          'The server returned an unexpected non-JSON response. Check API routing or VITE_API_BASE_URL configuration.',
+        );
+      }
+
+      return (await response.json()) as PublicPortfolioData;
+    } catch (err) {
+      if (err instanceof MaintenanceModeError) {
+        throw err;
+      }
+      if (err instanceof Error && err.name === 'AbortError') {
+        lastError = new Error('Request timed out while contacting the server.');
+      } else if (err instanceof Error) {
+        lastError = err;
+      }
+      if (attempt < maxAttempts) {
+        await new Promise((r) => window.setTimeout(r, 450 * attempt));
+        continue;
+      }
+    }
   }
-  return (await response.json()) as PublicPortfolioData;
+
+  throw lastError;
+}
+
+export async function fetchPublicMaintenanceStatus(): Promise<
+  PublicMaintenanceInfo & { bypassedByAdmin?: boolean; bypassedByIp?: boolean }
+> {
+  const response = await fetchWithTimeout(
+    apiUrl('/api/maintenance/status'),
+    { cache: 'no-store', credentials: 'include' },
+    8000,
+  );
+  return parseJsonOrThrow(response, 'Could not fetch maintenance status.');
 }
 
 // --- Public Contact Submission ---
@@ -119,7 +220,7 @@ export async function submitContactMessage(payload: {
   website?: string;
   elapsedMs?: number;
 }): Promise<void> {
-  const response = await fetch('/api/contact', {
+  const response = await fetch(apiUrl('/api/contact'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -271,11 +372,14 @@ export async function uploadMediaFile(
   category: MediaCategory,
   altText: string,
   _actor?: { uid: string; email: string },
+  extras?: { title?: string; description?: string },
 ): Promise<MediaFile> {
   const formData = new FormData();
   formData.append('file', file);
   formData.append('category', category);
   formData.append('altText', altText);
+  if (extras?.title) formData.append('title', extras.title);
+  if (extras?.description) formData.append('description', extras.description);
 
   const response = await adminFetch('/api/media/upload', {
     method: 'POST',
@@ -284,24 +388,126 @@ export async function uploadMediaFile(
   return parseJsonOrThrow<MediaFile>(response, 'Upload failed.');
 }
 
+export function uploadMediaFileWithProgress(
+  file: File,
+  options: {
+    category: MediaCategory;
+    altText?: string;
+    title?: string;
+    description?: string;
+    replaceId?: string;
+    onProgress?: (percent: number) => void;
+    signal?: AbortSignal;
+  },
+): Promise<MediaFile> {
+  return new Promise((resolve, reject) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('category', options.category);
+    formData.append('altText', options.altText || '');
+    if (options.title) formData.append('title', options.title);
+    if (options.description) formData.append('description', options.description);
+
+    const xhr = new XMLHttpRequest();
+    const endpoint = options.replaceId
+      ? apiUrl(`/api/admin/media/${encodeURIComponent(options.replaceId)}/replace`)
+      : apiUrl('/api/media/upload');
+
+    xhr.open('POST', endpoint, true);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+    const csrf = getInMemoryCsrfToken();
+    if (csrf) {
+      xhr.setRequestHeader('X-CSRF-Token', csrf);
+    }
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        reject(new DOMException('Upload cancelled.', 'AbortError'));
+        return;
+      }
+      options.signal.addEventListener('abort', () => xhr.abort(), { once: true });
+    }
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && options.onProgress) {
+        options.onProgress(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+      }
+    };
+
+    xhr.onload = () => {
+      try {
+        const data = JSON.parse(xhr.responseText || '{}') as MediaFile & { error?: string };
+        if (xhr.status >= 200 && xhr.status < 300) {
+          if (options.onProgress) options.onProgress(100);
+          broadcastTabSync({ module: 'mediaFiles', action: options.replaceId ? 'update' : 'create', visibility: 'public_changed' });
+          resolve(data);
+        } else {
+          reject(new Error(data.error || `Upload failed (HTTP ${xhr.status}).`));
+        }
+      } catch {
+        reject(new Error(`Upload failed (HTTP ${xhr.status}).`));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error('Network error during file upload.'));
+    xhr.onabort = () => reject(new DOMException('Upload cancelled.', 'AbortError'));
+    xhr.send(formData);
+  });
+}
+
 export async function addExternalMediaLink(
-  payload: { originalName: string; url: string; mimeType: string; category: MediaCategory; altText: string },
+  payload: {
+    originalName: string;
+    url: string;
+    mimeType: string;
+    category: MediaCategory;
+    altText: string;
+    title?: string;
+    description?: string;
+  },
   _actor?: { uid: string; email: string },
-): Promise<string> {
+): Promise<MediaFile> {
   const response = await adminFetch('/api/admin/media/external', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
-  const created = await parseJsonOrThrow<MediaFile>(response, 'Could not add media link.');
-  return created.id || '';
+  return parseJsonOrThrow<MediaFile>(response, 'Could not add media link.');
+}
+
+export async function updateMediaMetadata(
+  id: string,
+  updates: Partial<Pick<MediaFile, 'originalName' | 'category' | 'altText' | 'title' | 'description' | 'aspectRatio' | 'objectPosition'>>,
+): Promise<MediaFile> {
+  const response = await adminFetch(`/api/admin/media/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(updates),
+  });
+  return parseJsonOrThrow<MediaFile>(response, 'Could not update media metadata.');
+}
+
+export async function fetchMediaUsage(id: string): Promise<{ id: string; url: string; usage: MediaUsageReference[] }> {
+  const response = await adminFetch(`/api/admin/media/${encodeURIComponent(id)}/usage`);
+  return parseJsonOrThrow(response, 'Could not check media usage.');
 }
 
 export async function deleteMediaRecord(
   file: MediaFile,
-  actor: { uid: string; email: string },
-): Promise<void> {
-  if (!file.id) return;
-  await deleteContentDoc('mediaFiles', file.id, actor, file.originalName);
+  _actor?: { uid: string; email: string },
+  force = false,
+): Promise<{ deleted: true } | { inUse: true; usage: MediaUsageReference[]; error: string }> {
+  if (!file.id) return { deleted: true };
+  const params = new URLSearchParams({ label: file.originalName });
+  if (force) params.set('force', 'true');
+  const response = await adminFetch(`/api/admin/collections/mediaFiles/${encodeURIComponent(file.id)}?${params}`, {
+    method: 'DELETE',
+  });
+  if (response.status === 409) {
+    const body = (await response.json().catch(() => ({}))) as { error?: string; usage?: MediaUsageReference[] };
+    return { inUse: true, usage: body.usage || [], error: body.error || 'File is currently in use.' };
+  }
+  await parseJsonOrThrow(response, `Could not delete ${file.originalName}.`);
+  return { deleted: true };
 }
 
 export async function cleanupOrphanedMedia(): Promise<{ removedRecords: number; removedFiles: number }> {
@@ -310,6 +516,40 @@ export async function cleanupOrphanedMedia(): Promise<{ removedRecords: number; 
     response,
     'Could not clean up unused media files.',
   );
+}
+
+// --- Branding & Upload Settings ---
+
+export async function fetchAdminBranding(): Promise<BrandingSettings> {
+  const response = await adminFetch('/api/admin/branding');
+  return parseJsonOrThrow<BrandingSettings>(response, 'Could not load branding settings.');
+}
+
+export async function saveAdminBranding(
+  data: Omit<BrandingSettings, 'updatedBy' | 'updatedAt'>,
+): Promise<BrandingSettings> {
+  const response = await adminFetch('/api/admin/branding', {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  });
+  const saved = await parseJsonOrThrow<BrandingSettings>(response, 'Could not save branding settings.');
+  broadcastTabSync({ module: 'branding', action: 'update', recordId: 'global', visibility: 'public_changed' });
+  return saved;
+}
+
+export async function fetchAdminUploadSettings(): Promise<UploadSettings> {
+  const response = await adminFetch('/api/admin/upload-settings');
+  return parseJsonOrThrow<UploadSettings>(response, 'Could not load upload settings.');
+}
+
+export async function saveAdminUploadSettings(
+  data: Omit<UploadSettings, 'updatedBy' | 'updatedAt'>,
+): Promise<UploadSettings> {
+  const response = await adminFetch('/api/admin/upload-settings', {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  });
+  return parseJsonOrThrow<UploadSettings>(response, 'Could not save upload settings.');
 }
 
 // --- Starter Data Initialization ---
@@ -361,7 +601,7 @@ export async function trackAndGetPublicView(
 
   if (alreadyViewed) {
     const res = await fetch(
-      `/api/analytics/view/${encodeURIComponent(collection)}/${encodeURIComponent(slug)}`,
+      apiUrl(`/api/analytics/view/${encodeURIComponent(collection)}/${encodeURIComponent(slug)}`),
       { cache: 'no-store' },
     );
     if (!res.ok) return 0;
@@ -369,7 +609,7 @@ export async function trackAndGetPublicView(
     return Number(data.views || 0);
   }
 
-  const res = await fetch('/api/analytics/view', {
+  const res = await fetch(apiUrl('/api/analytics/view'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ collection, slug }),
@@ -418,7 +658,7 @@ export async function fetchPreviewRecord<T>(
 ): Promise<T> {
   const qs = token ? `?token=${encodeURIComponent(token)}` : '';
   const response = await fetch(
-    `/api/preview/${encodeURIComponent(collection)}/${encodeURIComponent(slug)}${qs}`,
+    apiUrl(`/api/preview/${encodeURIComponent(collection)}/${encodeURIComponent(slug)}${qs}`),
     { credentials: 'include', cache: 'no-store' },
   );
   const data = await parseJsonOrThrow<{ item: T }>(response, 'Preview link is invalid or expired.');
@@ -465,4 +705,75 @@ export async function restoreDatabaseBackup(snapshot: unknown): Promise<{
   }>(response, 'Could not restore backup file.');
   broadcastTabSync({ module: 'system', action: 'seed', visibility: 'public_changed' });
   return data;
+}
+
+// --- Maintenance Mode Admin API ---
+
+export interface AdminMaintenanceResponse {
+  config: MaintenanceConfig;
+  state: EvaluatedMaintenanceState;
+  history: MaintenanceHistoryEntry[];
+}
+
+export async function fetchAdminMaintenance(): Promise<AdminMaintenanceResponse> {
+  const response = await adminFetch('/api/admin/maintenance');
+  return parseJsonOrThrow<AdminMaintenanceResponse>(response, 'Could not load maintenance settings.');
+}
+
+export async function saveAdminMaintenance(
+  config: Omit<MaintenanceConfig, 'updatedBy' | 'updatedAt'>,
+): Promise<AdminMaintenanceResponse> {
+  const response = await adminFetch('/api/admin/maintenance', {
+    method: 'PUT',
+    body: JSON.stringify(config),
+  });
+  const saved = await parseJsonOrThrow<AdminMaintenanceResponse>(
+    response,
+    'Could not save maintenance settings.',
+  );
+  broadcastTabSync({ module: 'maintenance', action: 'status', recordId: 'site', visibility: 'public_changed' });
+  return saved;
+}
+
+// --- System Health Monitoring API ---
+
+export async function fetchSystemHealth(): Promise<SystemHealthSnapshot> {
+  const response = await adminFetch('/api/admin/health');
+  return parseJsonOrThrow<SystemHealthSnapshot>(response, 'Could not load system health metrics.');
+}
+
+export async function clearSystemErrorLog(): Promise<void> {
+  const response = await adminFetch('/api/admin/health/clear-errors', { method: 'POST' });
+  await parseJsonOrThrow<{ ok: boolean }>(response, 'Could not clear error logs.');
+}
+
+// --- Personal Brand SEO Command Center API ---
+
+export async function fetchSeoAudit(): Promise<SeoAuditReport> {
+  const response = await adminFetch('/api/admin/seo/audit');
+  return parseJsonOrThrow<SeoAuditReport>(response, 'Could not run SEO audit.');
+}
+
+export async function fetchProgramShowcases(): Promise<Record<ProgramShowcaseKey, ProgramShowcaseConfig>> {
+  const response = await adminFetch('/api/admin/seo/program-showcases');
+  return parseJsonOrThrow<Record<ProgramShowcaseKey, ProgramShowcaseConfig>>(
+    response,
+    'Could not load program showcase settings.',
+  );
+}
+
+export async function saveProgramShowcase(
+  key: ProgramShowcaseKey,
+  config: ProgramShowcaseConfig,
+): Promise<ProgramShowcaseConfig> {
+  const response = await adminFetch(`/api/admin/seo/program-showcases/${encodeURIComponent(key)}`, {
+    method: 'PUT',
+    body: JSON.stringify(config),
+  });
+  const saved = await parseJsonOrThrow<ProgramShowcaseConfig>(
+    response,
+    'Could not save program showcase page.',
+  );
+  broadcastTabSync({ module: 'programShowcases', action: 'update', recordId: key, visibility: 'public_changed' });
+  return saved;
 }

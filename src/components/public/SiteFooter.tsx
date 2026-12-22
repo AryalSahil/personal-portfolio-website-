@@ -1,20 +1,45 @@
 import { Shield } from 'lucide-react';
-import type { PageSetting, Profile, WebsiteSettings } from '../../shared/types.ts';
+import { useTheme } from '../../context/ThemeContext.tsx';
+import type {
+  BrandingSettings,
+  PageSetting,
+  Profile,
+  SocialLinkItem,
+  WebsiteSettings,
+} from '../../shared/types.ts';
+import { SocialLinksStrip } from '../ui/SocialIcons.tsx';
 import { sanitizeHref } from '../../shared/validation.ts';
 
 interface SiteFooterProps {
   profile: Profile;
   settings: WebsiteSettings;
+  branding?: BrandingSettings;
+  socialLinks?: SocialLinkItem[];
   pageSettings?: PageSetting[];
   onNavigate: (path: string) => void;
 }
 
-export function SiteFooter({ profile, settings, pageSettings = [], onNavigate }: SiteFooterProps) {
+export function SiteFooter({
+  profile,
+  settings,
+  branding,
+  socialLinks = [],
+  pageSettings = [],
+  onNavigate,
+}: SiteFooterProps) {
+  const { theme } = useTheme();
   const year = new Date().getFullYear();
   const github = sanitizeHref(profile.socialLinks?.github);
   const linkedin = sanitizeHref(profile.socialLinks?.linkedin);
   const xUrl = sanitizeHref(profile.socialLinks?.x);
   const email = profile.socialLinks?.email || settings.contactEmail;
+  const brandName = branding?.brandName?.trim() || profile.fullName;
+  const footerLogoUrl = sanitizeHref(
+    theme === 'dark'
+      ? branding?.darkLogoUrl || branding?.logoUrl || branding?.lightLogoUrl
+      : branding?.lightLogoUrl || branding?.logoUrl || branding?.darkLogoUrl,
+  );
+  const hasFooterSocials = socialLinks.some((s) => s.enabled && s.showInFooter && sanitizeHref(s.url));
 
   const isEnabled = (href: string) => {
     if (href === '/blog' && !settings.showBlog) return false;
@@ -41,6 +66,8 @@ export function SiteFooter({ profile, settings, pageSettings = [], onNavigate }:
   ].filter((l) => isEnabled(l.href));
 
   const credentialLinks = [
+    { label: 'Google Product Expert', href: '/google-product-expert' },
+    { label: 'Microsoft Student Ambassador', href: '/microsoft-student-ambassador' },
     { label: 'Certificates', href: '/certificates' },
     { label: 'Coding Profiles', href: '/coding-profiles' },
     { label: 'Skills', href: '/skills' },
@@ -56,12 +83,22 @@ export function SiteFooter({ profile, settings, pageSettings = [], onNavigate }:
             <button
               type="button"
               onClick={() => onNavigate('/')}
-              className="text-base font-semibold text-slate-900 dark:text-slate-100 cursor-pointer"
+              className="inline-flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-slate-100 cursor-pointer"
             >
-              {profile.fullName}
+              {footerLogoUrl ? (
+                <img
+                  src={footerLogoUrl}
+                  alt={branding?.siteTitle || brandName}
+                  style={{ maxWidth: '160px', maxHeight: '34px' }}
+                  className="w-auto h-auto object-contain"
+                />
+              ) : (
+                <span>{brandName}</span>
+              )}
             </button>
             <p className="text-sm text-slate-600 dark:text-slate-400 max-w-sm leading-relaxed">
-              {profile.educationDegree} · {profile.educationInstitution}
+              {branding?.brandDescription?.trim() ||
+                `${profile.educationDegree} · ${profile.educationInstitution}`}
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-500">{profile.location}</p>
           </div>
@@ -117,25 +154,31 @@ export function SiteFooter({ profile, settings, pageSettings = [], onNavigate }:
           <div className="lg:col-span-2 space-y-3">
             <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">Connect</p>
             <div className="flex flex-col gap-2 items-start text-sm text-slate-600 dark:text-slate-400">
-              {email && (
-                <a href={`mailto:${email}`} className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">
-                  Email
-                </a>
-              )}
-              {github && (
-                <a href={github} target="_blank" rel="noopener noreferrer" className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">
-                  GitHub
-                </a>
-              )}
-              {linkedin && (
-                <a href={linkedin} target="_blank" rel="noopener noreferrer" className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">
-                  LinkedIn
-                </a>
-              )}
-              {xUrl && (
-                <a href={xUrl} target="_blank" rel="noopener noreferrer" className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">
-                  X
-                </a>
+              {hasFooterSocials ? (
+                <SocialLinksStrip links={socialLinks} placement="footer" variant="list" />
+              ) : (
+                <>
+                  {email && (
+                    <a href={`mailto:${email}`} className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">
+                      Email
+                    </a>
+                  )}
+                  {github && (
+                    <a href={github} target="_blank" rel="noopener noreferrer" className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">
+                      GitHub
+                    </a>
+                  )}
+                  {linkedin && (
+                    <a href={linkedin} target="_blank" rel="noopener noreferrer" className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">
+                      LinkedIn
+                    </a>
+                  )}
+                  {xUrl && (
+                    <a href={xUrl} target="_blank" rel="noopener noreferrer" className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">
+                      X
+                    </a>
+                  )}
+                </>
               )}
               <a href="/rss.xml" target="_blank" rel="noopener noreferrer" className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors">
                 RSS Feed

@@ -1,23 +1,51 @@
-import { useState } from 'react';
-import { GraduationCap, MapPin, Compass, Download } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { GraduationCap, MapPin, Compass, Download, ArrowUpRight, ShieldCheck } from 'lucide-react';
 import { SafeImage } from '../ui/SafeImage.tsx';
-import type { Profile, Skill, SkillCategory } from '../../shared/types.ts';
+import { SocialLinksStrip } from '../ui/SocialIcons.tsx';
+import { useScrollReveals } from '../../hooks/useGsapAnimations.ts';
+import type {
+  BrandingSettings,
+  IdentityProfileLink,
+  Profile,
+  Skill,
+  SkillCategory,
+  SocialLinkItem,
+} from '../../shared/types.ts';
 import { sanitizeHref } from '../../shared/validation.ts';
 
-export function AboutPage({ profile }: { profile: Profile }) {
+export function AboutPage({
+  profile,
+  identityLinks = [],
+  branding,
+  socialLinks = [],
+  onNavigate,
+}: {
+  profile: Profile;
+  identityLinks?: IdentityProfileLink[];
+  branding?: BrandingSettings;
+  socialLinks?: SocialLinkItem[];
+  onNavigate?: (path: string) => void;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  useScrollReveals(containerRef, [identityLinks.length]);
   const resumeHref = sanitizeHref(profile.resumeUrl);
   const paragraphs = profile.aboutIntro.split(/\n\n+/).filter(Boolean);
+  const publicIdentityLinks = identityLinks.filter((l) => Boolean(sanitizeHref(l.url)));
+  const aboutImgSrc = branding?.aboutImageUrl || profile.avatarUrl;
+  const aboutImgPos = branding?.aboutImagePosition || 'center center';
+  const signatureUrl = sanitizeHref(branding?.signatureImageUrl);
 
   return (
-    <div className="max-w-6xl mx-auto px-6 py-16 space-y-16">
+    <div ref={containerRef} className="max-w-6xl mx-auto px-6 py-16 space-y-16">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
         <div className="lg:col-span-4 space-y-6">
           <SafeImage
-            src={profile.avatarUrl}
+            src={aboutImgSrc}
             alt={`Portrait of ${profile.fullName}`}
             loading="eager"
             containerClassName="aspect-square w-full max-w-xs rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900"
             className="w-full h-full object-cover"
+            style={{ objectPosition: aboutImgPos }}
             fallbackLabel={profile.fullName}
           />
           <div className="space-y-3 text-sm text-slate-600 dark:text-slate-400">
@@ -42,6 +70,18 @@ export function AboutPage({ profile }: { profile: Profile }) {
               <Download className="w-4 h-4" />
               <span>Download Resume</span>
             </a>
+          )}
+          {socialLinks.length > 0 && (
+            <SocialLinksStrip links={socialLinks} placement="about" variant="icons" />
+          )}
+          {signatureUrl && (
+            <div className="pt-2">
+              <img
+                src={signatureUrl}
+                alt={`${profile.fullName} signature`}
+                className="max-h-14 w-auto object-contain opacity-90 dark:invert"
+              />
+            </div>
           )}
         </div>
 
@@ -74,6 +114,83 @@ export function AboutPage({ profile }: { profile: Profile }) {
               </p>
             </div>
           </div>
+
+          {/* Community Program Pages (internal brand links) */}
+          {onNavigate && (
+            <div className="pt-8 border-t border-slate-200 dark:border-slate-800 space-y-4">
+              <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+                Community Programs &amp; Recognition
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/google-product-expert')}
+                  className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 hover:border-blue-500/50 transition-colors cursor-pointer space-y-1.5"
+                >
+                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Google Product Expert
+                  </p>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Volunteer community troubleshooting, feedback, and user support initiatives.
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/microsoft-student-ambassador')}
+                  className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 hover:border-blue-500/50 transition-colors cursor-pointer space-y-1.5"
+                >
+                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Microsoft Student Ambassador
+                  </p>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Student-led peer learning, web engineering, and cloud community activities.
+                  </p>
+                </button>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Both titles represent volunteer/student community program participation, not employment with Google or Microsoft.
+              </p>
+            </div>
+          )}
+
+          {/* Verified External Identity Profiles (sameAs parity) */}
+          {publicIdentityLinks.length > 0 && (
+            <div className="pt-8 border-t border-slate-200 dark:border-slate-800 space-y-4">
+              <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+                Verified Profiles &amp; Official Links
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {publicIdentityLinks.map((item) => {
+                  const safeUrl = sanitizeHref(item.url);
+                  if (!safeUrl) return null;
+                  return (
+                    <a
+                      key={item.id || safeUrl}
+                      href={safeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 flex items-center justify-between gap-3 hover:border-slate-400 dark:hover:border-slate-600 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                            {item.label}
+                          </span>
+                          {item.isVerified && (
+                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          {item.platform}
+                        </p>
+                      </div>
+                      <ArrowUpRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    </a>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Career Objectives */}
           {profile.careerObjectives && (

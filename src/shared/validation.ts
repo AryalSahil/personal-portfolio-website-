@@ -78,6 +78,10 @@ export const profileSchema = z.object({
   careerObjectives: z.string().trim().max(2000).default(''),
   technicalInterests: z.array(z.string().trim().min(1).max(80)).max(12).default([]),
   currentRoles: z.array(z.string().trim().min(1).max(120)).max(8).default([]),
+  alternateNames: z.array(z.string().trim().min(1).max(120)).max(6).optional().default([]),
+  jobTitle: z.string().trim().max(160).optional().default(''),
+  knowsAbout: z.array(z.string().trim().min(1).max(80)).max(20).optional().default([]),
+  verifiedAffiliations: z.array(z.string().trim().min(1).max(140)).max(10).optional().default([]),
   socialLinks: z
     .object({
       github: safeUrlSchema.optional().default(''),
@@ -344,6 +348,14 @@ export const pageSettingSchema = z.object({
   seoTitle: z.string().trim().max(160).default(''),
   seoDescription: z.string().trim().max(320).default(''),
   ogImageUrl: safeUrlSchema.default(''),
+  canonicalUrl: safeUrlSchema.optional().default(''),
+  robotsIndex: z.boolean().optional().default(true),
+  robotsFollow: z.boolean().optional().default(true),
+  editorialKeywords: z.array(z.string().trim().min(1).max(60)).max(12).optional().default([]),
+  schemaType: z
+    .enum(['WebPage', 'ProfilePage', 'AboutPage', 'CollectionPage', 'ContactPage'])
+    .optional()
+    .default('WebPage'),
   featuredSections: z.array(z.string().trim().min(1).max(80)).max(10).default([]),
   enabled: z.boolean().default(true),
   isSystemProtected: z.boolean().default(false),
@@ -363,8 +375,29 @@ export const websiteSettingsSchema = z.object({
   siteSubtitle: z.string().trim().max(200).default(''),
   metaDescription: z.string().trim().min(1).max(320),
   ogImageUrl: safeUrlSchema.default(''),
+  siteLogoUrl: safeUrlSchema.optional().default(''),
   canonicalUrl: safeUrlSchema.default(''),
   contactEmail: z.string().trim().max(200).default(''),
+  googleSiteVerification: z
+    .string()
+    .trim()
+    .max(160)
+    .optional()
+    .default('')
+    .refine((v) => !v || /^[a-zA-Z0-9_-]{8,160}$/.test(v), {
+      message: 'Verification token may only contain letters, numbers, underscores, and hyphens.',
+    }),
+  googleSiteVerificationFile: z
+    .string()
+    .trim()
+    .max(120)
+    .optional()
+    .default('')
+    .refine((v) => !v || /^google[a-zA-Z0-9_-]{6,80}\.html$/.test(v), {
+      message: 'Verification filename must match google<token>.html',
+    }),
+  defaultRobotsIndex: z.boolean().optional().default(true),
+  defaultRobotsFollow: z.boolean().optional().default(true),
   speakerIntro: z.string().trim().max(2000).optional().default(''),
   speakerPhotoUrl: safeUrlSchema.optional().default(''),
   showBlog: z.boolean().default(true),
@@ -372,3 +405,316 @@ export const websiteSettingsSchema = z.object({
   showCommunity: z.boolean().default(true),
   footerNote: z.string().trim().max(240).default(''),
 });
+
+export const identityProfileLinkSchema = z.object({
+  platform: z.string().trim().min(1).max(60),
+  label: z.string().trim().min(1).max(100),
+  url: safeUrlSchema.refine(
+    (val) => {
+      try {
+        const parsed = new URL(val);
+        return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+      } catch {
+        return false;
+      }
+    },
+    { message: 'Profile link must be a valid https:// or http:// URL.' },
+  ),
+  description: z.string().trim().max(240).optional().default(''),
+  isVerified: z.boolean().default(false),
+  isPrimary: z.boolean().default(false),
+  includeInSameAs: z.boolean().default(true),
+  sortOrder: z.number().int().min(0).max(9999).default(10),
+});
+
+export const programContributionSchema = z.object({
+  title: z.string().trim().min(1).max(160),
+  description: z.string().trim().min(1).max(600),
+  url: safeUrlSchema.optional().default(''),
+  dateLabel: z.string().trim().max(60).optional().default(''),
+});
+
+export const programShowcaseSchema = z.object({
+  key: z.enum(['googleProductExpert', 'microsoftStudentAmbassador']),
+  slug: z.string().trim().regex(/^\/[a-z0-9-]+$/),
+  programName: z.string().trim().min(1).max(120),
+  designation: z.string().trim().min(1).max(140),
+  headline: z.string().trim().min(1).max(200),
+  summary: z.string().trim().min(1).max(2500),
+  nonEmploymentNote: z.string().trim().min(1).max(400),
+  expertiseAreas: z.array(z.string().trim().min(1).max(100)).max(20).default([]),
+  highlights: z.array(z.string().trim().min(1).max(240)).max(15).default([]),
+  contributions: z.array(programContributionSchema).max(20).default([]),
+  badgeImageUrl: safeUrlSchema.default(''),
+  profileUrl: safeUrlSchema.default(''),
+  profileLinkLabel: z.string().trim().max(100).default('View Official Profile'),
+  verifiedLabel: z.string().trim().max(120).default('Community Programme Participant'),
+  seoTitle: z.string().trim().max(160).default(''),
+  seoDescription: z.string().trim().max(320).default(''),
+});
+
+export const redirectRuleSchema = z.object({
+  fromPath: z
+    .string()
+    .trim()
+    .min(2)
+    .max(200)
+    .regex(/^\/[a-zA-Z0-9/_-]+$/, 'Source path must start with /'),
+  toPath: z
+    .string()
+    .trim()
+    .max(300)
+    .refine(
+      (val) => {
+        if (!val) return true;
+        if (val.startsWith('/') && !val.startsWith('//')) return true;
+        try {
+          const parsed = new URL(val);
+          return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+        } catch {
+          return false;
+        }
+      },
+      { message: 'Target must be a safe relative path / or https:// URL.' },
+    ),
+  statusCode: z.union([z.literal(301), z.literal(302), z.literal(410)]).default(301),
+  reason: z.string().trim().max(200).optional().default(''),
+  enabled: z.boolean().default(true),
+});
+
+const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\/(?:[0-9]|[1-2]\d|3[0-2]))?$/;
+const IPV6_RE = /^(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?:\/(?:[0-9]|[1-9]\d|1[01]\d|12[0-8]))?$/;
+
+export function isValidIpOrCidr(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 64) return false;
+  return IPV4_RE.test(trimmed) || IPV6_RE.test(trimmed);
+}
+
+const isoDatetimeOptionalSchema = z
+  .string()
+  .trim()
+  .max(64)
+  .refine(
+    (val) => {
+      if (!val) return true;
+      return !Number.isNaN(new Date(val).getTime());
+    },
+    { message: 'Please enter a valid date and time.' },
+  );
+
+export const maintenanceConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    pageTitle: z.string().trim().min(1).max(120).default('Maintenance — Aryal Sahil'),
+    heading: z.string().trim().min(1).max(120).default("We'll Be Back Soon"),
+    message: z.string().trim().min(1).max(600).default('This portfolio is undergoing scheduled maintenance and upgrades.'),
+    description: z.string().trim().max(1500).default(''),
+    announcement: z.string().trim().max(300).default(''),
+    reason: z.string().trim().max(200).default('Scheduled maintenance'),
+    logoUrl: safeUrlSchema.default(''),
+    backgroundImageUrl: safeUrlSchema.default(''),
+    illustrationStyle: z.enum(['gear', 'clock', 'rocket', 'minimal', 'custom']).default('gear'),
+    illustrationUrl: safeUrlSchema.default(''),
+    contactEmail: z.string().trim().max(200).default(''),
+    contactNote: z.string().trim().max(240).default(''),
+    scheduleEnabled: z.boolean().default(false),
+    scheduledStartAt: isoDatetimeOptionalSchema.default(''),
+    scheduledEndAt: isoDatetimeOptionalSchema.default(''),
+    autoActivate: z.boolean().default(true),
+    autoDeactivate: z.boolean().default(true),
+    showCountdown: z.boolean().default(true),
+    allowAdminAccess: z.boolean().default(true),
+    allowedIps: z
+      .array(
+        z
+          .string()
+          .trim()
+          .refine(isValidIpOrCidr, { message: 'Each allowlist entry must be a valid IPv4, IPv6, or CIDR address.' }),
+      )
+      .max(50)
+      .default([]),
+  })
+  .refine(
+    (data) => {
+      if (data.scheduledStartAt && data.scheduledEndAt) {
+        return new Date(data.scheduledEndAt).getTime() > new Date(data.scheduledStartAt).getTime();
+      }
+      return true;
+    },
+    { message: 'Expected reopening time must be after the scheduled start time.', path: ['scheduledEndAt'] },
+  );
+
+export const mediaCategorySchema = z.enum([
+  'profile',
+  'project',
+  'certificate',
+  'blog',
+  'service',
+  'speaker',
+  'client',
+  'startup',
+  'team',
+  'logo',
+  'icon',
+  'banner',
+  'document',
+  'general',
+]);
+
+export const mediaMetadataUpdateSchema = z.object({
+  originalName: z.string().trim().min(1).max(200).optional(),
+  category: mediaCategorySchema.optional(),
+  altText: z.string().trim().max(240).optional(),
+  title: z.string().trim().max(160).optional(),
+  description: z.string().trim().max(600).optional(),
+  aspectRatio: z.string().trim().max(32).optional(),
+  objectPosition: z.string().trim().max(64).optional(),
+});
+
+export const socialPlatformSchema = z.enum([
+  'linkedin',
+  'github',
+  'instagram',
+  'x',
+  'facebook',
+  'youtube',
+  'discord',
+  'telegram',
+  'whatsapp',
+  'medium',
+  'devto',
+  'hashnode',
+  'stackoverflow',
+  'leetcode',
+  'codeforces',
+  'hackerrank',
+  'kaggle',
+  'google_developer',
+  'microsoft_learn',
+  'website',
+  'email',
+  'custom',
+]);
+
+export const socialLinkItemSchema = z.object({
+  platform: socialPlatformSchema,
+  customPlatformName: z.string().trim().max(80).optional().default(''),
+  label: z.string().trim().min(1, 'Display label is required').max(80),
+  url: z
+    .string()
+    .trim()
+    .min(1, 'URL or email link is required')
+    .max(600)
+    .refine(
+      (val) => {
+        if (val.startsWith('mailto:')) {
+          return /^mailto:[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val);
+        }
+        if (val.startsWith('https://wa.me/') || val.startsWith('https://t.me/')) {
+          return true;
+        }
+        try {
+          const parsed = new URL(val);
+          return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+        } catch {
+          return false;
+        }
+      },
+      { message: 'Enter a valid https://, http://, or mailto: URL.' },
+    ),
+  icon: z
+    .enum([
+      'linkedin',
+      'github',
+      'instagram',
+      'x',
+      'facebook',
+      'youtube',
+      'discord',
+      'telegram',
+      'whatsapp',
+      'medium',
+      'devto',
+      'hashnode',
+      'stackoverflow',
+      'leetcode',
+      'codeforces',
+      'hackerrank',
+      'kaggle',
+      'google_developer',
+      'microsoft_learn',
+      'website',
+      'email',
+      'custom',
+      'globe',
+      'mail',
+      'link',
+      'code',
+      'award',
+      'message',
+    ])
+    .default('globe'),
+  ariaLabel: z.string().trim().max(120).optional().default(''),
+  openInNewTab: z.boolean().default(true),
+  enabled: z.boolean().default(true),
+  sortOrder: z.number().int().min(0).max(9999).default(10),
+  showInHeader: z.boolean().default(false),
+  showInHero: z.boolean().default(true),
+  showInAbout: z.boolean().default(true),
+  showInContact: z.boolean().default(true),
+  showInFooter: z.boolean().default(true),
+});
+
+export const brandingSettingsSchema = z.object({
+  brandName: z.string().trim().min(1, 'Brand name is required').max(80),
+  siteTitle: z.string().trim().min(1, 'Site title is required').max(140),
+  brandDescription: z.string().trim().max(500).default(''),
+  logoUrl: safeUrlSchema.default(''),
+  altLogoUrl: safeUrlSchema.default(''),
+  lightLogoUrl: safeUrlSchema.default(''),
+  darkLogoUrl: safeUrlSchema.default(''),
+  mobileLogoUrl: safeUrlSchema.default(''),
+  faviconUrl: safeUrlSchema.default(''),
+  appIconUrl: safeUrlSchema.default(''),
+  logoWidth: z.number().int().min(16).max(320).default(36),
+  logoHeight: z.number().int().min(16).max(160).default(36),
+  heroImageUrl: safeUrlSchema.default(''),
+  heroImagePosition: z.string().trim().max(64).default('center center'),
+  bannerImageUrl: safeUrlSchema.default(''),
+  backgroundImageUrl: safeUrlSchema.default(''),
+  aboutImageUrl: safeUrlSchema.default(''),
+  aboutImagePosition: z.string().trim().max(64).default('center center'),
+  signatureImageUrl: safeUrlSchema.default(''),
+});
+
+export const ALLOWED_IMAGE_MIME_LIST = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+  'image/svg+xml',
+] as const;
+
+export const ALLOWED_DOCUMENT_MIME_LIST = [
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'text/plain',
+] as const;
+
+export const uploadSettingsSchema = z.object({
+  maxImageSizeMb: z.number().min(1).max(20).default(5),
+  maxDocumentSizeMb: z.number().min(1).max(25).default(10),
+  allowSvg: z.boolean().default(true),
+  allowDocuments: z.boolean().default(true),
+  allowedImageTypes: z.array(z.string().trim().min(1)).min(1).max(10).default([...ALLOWED_IMAGE_MIME_LIST]),
+  allowedDocumentTypes: z.array(z.string().trim().min(1)).max(12).default([...ALLOWED_DOCUMENT_MIME_LIST]),
+});
+
+

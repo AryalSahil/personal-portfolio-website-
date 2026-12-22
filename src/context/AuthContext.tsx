@@ -4,6 +4,7 @@ import {
   setInMemoryCsrfToken,
   registerSessionExpiredHandler,
 } from '../lib/adminSession.ts';
+import { apiUrl } from '../lib/apiConfig.ts';
 
 interface SessionResponse {
   authenticated?: boolean;
@@ -71,7 +72,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshSession = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/auth/session', {
+      const res = await fetch(apiUrl('/api/admin/auth/session'), {
         credentials: 'include',
         headers: { 'X-Requested-With': 'XMLHttpRequest' },
       });
@@ -124,7 +125,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAuthError(null);
       setSessionExpiredNotice(false);
       try {
-        const res = await fetch('/api/admin/auth/login', {
+        const res = await fetch(apiUrl('/api/admin/auth/login'), {
           method: 'POST',
           credentials: 'include',
           headers: {
@@ -176,7 +177,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSubmitting(true);
       setAuthError(null);
       try {
-        const res = await fetch('/api/admin/auth/setup', {
+        const res = await fetch(apiUrl('/api/admin/auth/setup'), {
           method: 'POST',
           credentials: 'include',
           headers: {

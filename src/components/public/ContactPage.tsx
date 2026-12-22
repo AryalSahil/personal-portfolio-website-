@@ -2,15 +2,18 @@ import { useState, useRef, useEffect, type FormEvent } from 'react';
 import { Mail, MapPin, Github, Linkedin, CheckCircle2, Send } from 'lucide-react';
 import { submitContactMessage } from '../../lib/dataService.ts';
 import { contactSubmissionSchema, sanitizeHref } from '../../shared/validation.ts';
-import type { Profile, WebsiteSettings } from '../../shared/types.ts';
+import { SocialLinksStrip } from '../ui/SocialIcons.tsx';
+import type { Profile, SocialLinkItem, WebsiteSettings } from '../../shared/types.ts';
 
 export function ContactPage({
   profile,
   settings,
+  socialLinks = [],
   initialSubject = '',
 }: {
   profile: Profile;
   settings: WebsiteSettings;
+  socialLinks?: SocialLinkItem[];
   initialSubject?: string;
 }) {
   const renderedAtRef = useRef<number>(Date.now());
@@ -37,6 +40,7 @@ export function ContactPage({
   const publicEmail = profile.socialLinks?.email || settings.contactEmail;
   const github = sanitizeHref(profile.socialLinks?.github);
   const linkedin = sanitizeHref(profile.socialLinks?.linkedin);
+  const hasContactSocials = socialLinks.some((s) => s.enabled && s.showInContact && sanitizeHref(s.url));
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -100,27 +104,35 @@ export function ContactPage({
               <MapPin className="w-4 h-4 text-slate-400 shrink-0" />
               <span>{profile.location}</span>
             </div>
-            {github && (
-              <a
-                href={github}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center gap-3 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
-              >
-                <Github className="w-4 h-4 text-slate-400 shrink-0" />
-                <span>GitHub</span>
-              </a>
-            )}
-            {linkedin && (
-              <a
-                href={linkedin}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center gap-3 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
-              >
-                <Linkedin className="w-4 h-4 text-slate-400 shrink-0" />
-                <span>LinkedIn</span>
-              </a>
+            {hasContactSocials ? (
+              <div className="pt-2">
+                <SocialLinksStrip links={socialLinks} placement="contact" variant="list" />
+              </div>
+            ) : (
+              <>
+                {github && (
+                  <a
+                    href={github}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-3 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+                  >
+                    <Github className="w-4 h-4 text-slate-400 shrink-0" />
+                    <span>GitHub</span>
+                  </a>
+                )}
+                {linkedin && (
+                  <a
+                    href={linkedin}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-3 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+                  >
+                    <Linkedin className="w-4 h-4 text-slate-400 shrink-0" />
+                    <span>LinkedIn</span>
+                  </a>
+                )}
+              </>
             )}
           </div>
         </div>

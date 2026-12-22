@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useState, useEffect, type FormEvent } from 'react';
 import {
   LayoutDashboard,
   User,
@@ -36,6 +36,12 @@ import {
   Rocket,
   UserPlus,
   LayoutList,
+  Activity,
+  ShieldAlert,
+  Palette,
+  Share2,
+  SlidersHorizontal,
+  Layers,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useTheme } from '../../context/ThemeContext.tsx';
@@ -43,9 +49,16 @@ import { AdminOverview } from './AdminOverview.tsx';
 import { ProfileManagerPanel, SettingsAndSeoPanel } from './ProfileAndSettingsPanels.tsx';
 import { ContentCrudPanel } from './ContentCrudPanels.tsx';
 import { PageAndNavManagerPanel } from './PageAndNavManagerPanel.tsx';
+import { MaintenancePanel } from './MaintenancePanel.tsx';
+import { SystemHealthPanel } from './SystemHealthPanel.tsx';
+import { SeoDashboardPanel } from './SeoDashboardPanel.tsx';
+import { MediaLibraryPanel } from './MediaLibraryPanel.tsx';
+import { BrandingPanel } from './BrandingPanel.tsx';
+import { SocialLinksPanel } from './SocialLinksPanel.tsx';
+import { UploadSettingsPanel } from './UploadSettingsPanel.tsx';
+import { WebsiteAssetsPanel } from './WebsiteAssetsPanel.tsx';
 import {
   ContactMessagesPanel,
-  MediaLibraryPanel,
   NotificationsPanel,
   AuditLogsPanel,
   AdminSecurityPanel,
@@ -74,8 +87,14 @@ type AdminTab =
   | 'categories'
   | 'messages'
   | 'media'
+  | 'branding'
+  | 'socialLinks'
+  | 'websiteAssets'
+  | 'uploadSettings'
   | 'seo'
   | 'settings'
+  | 'maintenance'
+  | 'health'
   | 'notifications'
   | 'audit'
   | 'security';
@@ -121,6 +140,7 @@ const NAV_GROUPS = [
     items: [
       { id: 'messages' as AdminTab, label: 'Inbox', icon: Inbox },
       { id: 'media' as AdminTab, label: 'Media Library', icon: ImageIcon },
+      { id: 'websiteAssets' as AdminTab, label: 'Website Assets', icon: Layers },
       { id: 'notifications' as AdminTab, label: 'Notifications', icon: Bell },
       { id: 'audit' as AdminTab, label: 'Audit Logs', icon: History },
     ],
@@ -128,18 +148,27 @@ const NAV_GROUPS = [
   {
     heading: 'System',
     items: [
-      { id: 'seo' as AdminTab, label: 'SEO', icon: Globe },
+      { id: 'branding' as AdminTab, label: 'Branding & Appearance', icon: Palette },
+      { id: 'socialLinks' as AdminTab, label: 'Social Links', icon: Share2 },
+      { id: 'uploadSettings' as AdminTab, label: 'Upload Settings', icon: SlidersHorizontal },
+      { id: 'seo' as AdminTab, label: 'SEO & Sharing', icon: Globe },
       { id: 'settings' as AdminTab, label: 'Settings', icon: Settings },
+      { id: 'maintenance' as AdminTab, label: 'Maintenance', icon: ShieldAlert },
+      { id: 'health' as AdminTab, label: 'System Health', icon: Activity },
       { id: 'security' as AdminTab, label: 'Security', icon: Shield },
     ],
   },
 ];
 
 export function AdminDashboard({
+  initialPath = '/admin',
+  onNavigateAdminPath,
   onExitToSite,
   onPortfolioChanged,
   onAuthenticated,
 }: {
+  initialPath?: string;
+  onNavigateAdminPath?: (path: string) => void;
   onExitToSite: () => void;
   onPortfolioChanged: () => void;
   onAuthenticated?: () => void;
@@ -157,8 +186,16 @@ export function AdminDashboard({
     clearError,
   } = useAuth();
   const { theme, toggleTheme } = useTheme();
-  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [activeTab, setActiveTab] = useState<AdminTab>(
+    initialPath === '/admin/seo' ? 'seo' : 'overview',
+  );
   const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  useEffect(() => {
+    if (initialPath === '/admin/seo') {
+      setActiveTab('seo');
+    }
+  }, [initialPath]);
 
   // Password-only login state (never persisted anywhere)
   const [password, setPassword] = useState('');
@@ -305,6 +342,9 @@ export function AdminDashboard({
   const selectTab = (tab: AdminTab) => {
     setActiveTab(tab);
     setSidebarOpen(false);
+    if (onNavigateAdminPath) {
+      onNavigateAdminPath(tab === 'seo' ? '/admin/seo' : '/admin');
+    }
   };
 
   return (
@@ -511,12 +551,26 @@ export function AdminDashboard({
           )}
           {activeTab === 'messages' && <ContactMessagesPanel actor={actor} canWrite={canWrite} />}
           {activeTab === 'media' && <MediaLibraryPanel actor={actor} canWrite={canWrite} />}
+          {activeTab === 'websiteAssets' && (
+            <WebsiteAssetsPanel onNavigateTab={(t) => selectTab(t as AdminTab)} />
+          )}
+          {activeTab === 'branding' && (
+            <BrandingPanel canWrite={canWrite} onSaved={onPortfolioChanged} />
+          )}
+          {activeTab === 'socialLinks' && (
+            <SocialLinksPanel actor={actor} canWrite={canWrite} onPortfolioChanged={onPortfolioChanged} />
+          )}
+          {activeTab === 'uploadSettings' && <UploadSettingsPanel canWrite={canWrite} />}
           {activeTab === 'seo' && (
-            <SettingsAndSeoPanel mode="seo" actor={actor} canWrite={canWrite} onSaved={onPortfolioChanged} />
+            <SeoDashboardPanel actor={actor} onPortfolioChanged={onPortfolioChanged} />
           )}
           {activeTab === 'settings' && (
             <SettingsAndSeoPanel mode="settings" actor={actor} canWrite={canWrite} onSaved={onPortfolioChanged} />
           )}
+          {activeTab === 'maintenance' && (
+            <MaintenancePanel onPortfolioChanged={onPortfolioChanged} />
+          )}
+          {activeTab === 'health' && <SystemHealthPanel />}
           {activeTab === 'notifications' && <NotificationsPanel actor={actor} canWrite={canWrite} />}
           {activeTab === 'audit' && <AuditLogsPanel />}
           {activeTab === 'security' && <AdminSecurityPanel />}

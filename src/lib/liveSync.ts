@@ -1,3 +1,5 @@
+import { apiUrl } from './apiConfig.ts';
+
 export type SyncVisibility = 'public_changed' | 'admin_only';
 
 export interface PortfolioSyncEvent {
@@ -10,8 +12,11 @@ export interface PortfolioSyncEvent {
 }
 
 const CHANNEL_NAME = 'portfolio-live-sync';
+const POLL_FALLBACK_INTERVAL_MS = 12_000;
 
-export function broadcastTabSync(event: Partial<PortfolioSyncEvent> & { version?: number; visibility?: SyncVisibility }): void {
+export function broadcastTabSync(
+  event: Partial<PortfolioSyncEvent> & { version?: number; visibility?: SyncVisibility },
+): void {
   if (typeof BroadcastChannel === 'undefined') return;
   try {
     const channel = new BroadcastChannel(CHANNEL_NAME);
@@ -25,13 +30,14 @@ export function broadcastTabSync(event: Partial<PortfolioSyncEvent> & { version?
     });
     channel.close();
   } catch {
-    // BroadcastChannel unavailable in restricted contexts; SSE still handles sync
+    // BroadcastChannel unavailable in restricted contexts; SSE/polling still handles sync
   }
 }
 
 /**
- * Subscribes to real-time portfolio updates across devices (SSE) and sibling tabs (BroadcastChannel),
- * plus reconciles missed versions automatically on reconnect, tab focus, and network recovery.
+ * Subscribes to real-time portfolio updates across devices (SSE + serverless HTTP catch-up fallback)
+ * and sibling tabs (BroadcastChannel), reconciling missed versions automatically on reconnect,
+ * tab focus, and network recovery.
  */
 export function subscribePortfolioSync(options: {
   includeAdminOnly?: boolean;
@@ -40,7 +46,9 @@ export function subscribePortfolioSync(options: {
   let closed = false;
   let lastSeenVersion = 0;
   let reconnectTimer: number | null = null;
+  let pollTimer: number | null = null;
   let retryDelayMs = 1500;
+  let sseHealthy = false;
   let eventSource: EventSource | null = null;
   let channel: BroadcastChannel | null = null;
 
@@ -52,10 +60,48 @@ export function subscribePortfolioSync(options: {
     options.onSync(evt);
   };
 
-  const reconcileVersion = async () => {
+  const reconcileMissedEvents = async () => {
     if (closed) return;
     try {
-      const res = await fetch('/api/portfolio/version', { cache: 'no-store' });
+      const url = apiUrl(`/api/portfolio/events?since=${encodeURIComponent(lastSeenVersion)}`);
+      const res = await fetch(url, { cache: 'no-store', credentials: 'include' });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          version?: number;
+          updatedAt?: string;
+          events?: PortfolioSyncEvent[];
+        };
+        if (lastSeenVersion === 0 && typeof data.version === 'number') {
+          lastSeenVersion = data.version;
+          return;
+        }
+        if (Array.isArray(data.events) && data.events.length > 0) {
+          for (const evt of data.events) {
+            dispatch(evt);
+          }
+          if (typeof data.version === 'number' && data.version > lastSeenVersion) {
+            lastSeenVersion = data.version;
+          }
+          return;
+        }
+        if (typeof data.version === 'number' && data.version > lastSeenVersion) {
+          dispatch({
+            version: data.version,
+            module: 'all',
+            action: 'update',
+            recordId: '',
+            visibility: 'public_changed',
+            updatedAt: data.updatedAt || new Date().toISOString(),
+          });
+        }
+        return;
+      }
+    } catch {
+      // Fall through to lightweight version check below
+    }
+
+    try {
+      const res = await fetch(apiUrl('/api/portfolio/version'), { cache: 'no-store' });
       if (!res.ok) return;
       const meta = (await res.json()) as { version?: number; updatedAt?: string };
       if (typeof meta.version === 'number' && meta.version > lastSeenVersion) {
@@ -73,17 +119,40 @@ export function subscribePortfolioSync(options: {
         });
       }
     } catch {
-      // Ignore transient offline errors; next online/reconnect event retries
+      // Ignore transient offline errors; next retry handles it
     }
   };
 
+  const stopPollingFallback = () => {
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  };
+
+  const startPollingFallback = () => {
+    if (closed || pollTimer !== null) return;
+    pollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && !sseHealthy) {
+        void reconcileMissedEvents();
+      }
+    }, POLL_FALLBACK_INTERVAL_MS);
+  };
+
   const connectSse = () => {
-    if (closed || typeof EventSource === 'undefined') return;
+    if (closed || typeof EventSource === 'undefined') {
+      startPollingFallback();
+      return;
+    }
     try {
-      eventSource = new EventSource('/api/portfolio/stream');
+      eventSource = new EventSource(apiUrl('/api/portfolio/stream'), {
+        withCredentials: false,
+      });
 
       eventSource.addEventListener('connected', (rawEvent) => {
+        sseHealthy = true;
         retryDelayMs = 1500;
+        stopPollingFallback();
         try {
           const data = JSON.parse((rawEvent as MessageEvent<string>).data) as {
             version?: number;
@@ -93,14 +162,7 @@ export function subscribePortfolioSync(options: {
             if (lastSeenVersion === 0) {
               lastSeenVersion = data.version;
             } else if (data.version > lastSeenVersion) {
-              dispatch({
-                version: data.version,
-                module: 'all',
-                action: 'update',
-                recordId: '',
-                visibility: 'public_changed',
-                updatedAt: data.updatedAt || new Date().toISOString(),
-              });
+              void reconcileMissedEvents();
             }
           }
         } catch {
@@ -118,18 +180,22 @@ export function subscribePortfolioSync(options: {
       });
 
       eventSource.onerror = () => {
+        sseHealthy = false;
         if (eventSource) {
           eventSource.close();
           eventSource = null;
         }
         if (closed) return;
+        // Engage adaptive polling fallback right away (keeps Vercel serverless clients in sync!)
+        startPollingFallback();
         reconnectTimer = window.setTimeout(() => {
           connectSse();
         }, retryDelayMs);
-        retryDelayMs = Math.min(retryDelayMs * 1.8, 15_000);
+        retryDelayMs = Math.min(retryDelayMs * 1.8, 25_000);
       };
     } catch {
-      // Fall back to focus/online reconciliation
+      sseHealthy = false;
+      startPollingFallback();
     }
   };
 
@@ -148,7 +214,7 @@ export function subscribePortfolioSync(options: {
   }
 
   const handleFocusOrOnline = () => {
-    void reconcileVersion();
+    void reconcileMissedEvents();
     if (!eventSource && !closed) {
       connectSse();
     }
@@ -166,6 +232,7 @@ export function subscribePortfolioSync(options: {
 
   return () => {
     closed = true;
+    stopPollingFallback();
     if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
     if (eventSource) eventSource.close();
     if (channel) channel.close();
